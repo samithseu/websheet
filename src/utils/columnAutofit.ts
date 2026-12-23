@@ -69,9 +69,7 @@ interface AutofitDataLike {
     len?: number;
     minWidth?: number;
   };
-  styles?: Array<{
-    font?: { name?: string; size?: number; bold?: boolean; italic?: boolean };
-  }>;
+  styles?: unknown[];
   merges?:
     | string[]
     | {
@@ -221,12 +219,13 @@ function getCellFontStyle(
   ci: number,
   cell: XSpreadsheetCell,
 ): string {
-  const style =
+  const style = (
     typeof data.getCellStyleOrDefault === "function"
       ? data.getCellStyleOrDefault(ri, ci)
       : data.styles && cell.style !== undefined
         ? data.styles[cell.style]
-        : null;
+        : null
+  ) as { font?: { name?: string; size?: number; bold?: boolean; italic?: boolean } } | null;
 
   const fontObj = style?.font || {};
   const fontName = fontObj.name || "Arial";

@@ -501,7 +501,9 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onOpenFormulaGuide}
             className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap"
           >
-            <span className="font-semibold text-[var(--accent)] font-mono text-[11px]">fx</span>
+            <span className="font-semibold text-[var(--accent-text)] font-mono text-[11px]">
+              fx
+            </span>
             <span>Formulas</span>
           </button>
 

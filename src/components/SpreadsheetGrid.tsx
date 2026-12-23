@@ -862,6 +862,20 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         );
       }
 
+      // Label x-data-spreadsheet internal form controls for WCAG 2.2 AA
+      container.querySelectorAll<HTMLInputElement>(".hide-input input").forEach((el) => {
+        if (!el.getAttribute("aria-label")) {
+          el.setAttribute("aria-label", "Spreadsheet clipboard input");
+        }
+      });
+      container
+        .querySelectorAll<HTMLTextAreaElement>(".x-spreadsheet-editor textarea")
+        .forEach((el) => {
+          if (!el.getAttribute("aria-label")) {
+            el.setAttribute("aria-label", "Cell editor");
+          }
+        });
+
       // Wrap editor.setCell & clear for theme-aware opaque editor background & formula session tracking
       const editor = sheetInstance.editor;
       if (editor && typeof editor.setCell === "function") {

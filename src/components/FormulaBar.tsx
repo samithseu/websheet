@@ -107,7 +107,7 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
         <button
           type="button"
           onClick={onOpenFormulaGuide}
-          className="ui-btn-secondary ui-btn-sm min-h-6.5 h-6.5 px-2 font-mono text-xs text-[var(--accent)]"
+          className="ui-btn-secondary ui-btn-sm min-h-6.5 h-6.5 px-2 font-mono text-xs text-[var(--accent-text)]"
           title="Insert formula or open formula guide"
           aria-label="Open formula guide"
         >

@@ -29,6 +29,7 @@
 
   /* Primary Accent (WebSheet) */
   --accent: #006ee8;
+  --accent-text: #0058b8;
   --accent-hover: #0062cc;
   --accent-pill-hover: #1a87ff;
   --accent-border: #0062cc;
@@ -172,6 +173,7 @@
   --ink-soft: #cfcfcf;
   --muted: #8f8f8f;
   --accent-border: var(--accent);
+  --accent-text: #60a5fa;
   --info: #00bcfe;
   --success: #00c758;
   --success-ink: #05df72;
@@ -199,6 +201,7 @@
     --ink-soft: #cfcfcf;
     --muted: #8f8f8f;
     --accent-border: var(--accent);
+    --accent-text: #60a5fa;
     --info: #00bcfe;
     --success: #00c758;
     --success-ink: #05df72;

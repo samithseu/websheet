@@ -121,6 +121,10 @@ function xSpreadsheetHooksPlugin(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig({
+  test: {
+    environment: "happy-dom",
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+  },
   optimizeDeps: {
     exclude: ["x-data-spreadsheet"],
   },

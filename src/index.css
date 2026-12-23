@@ -222,8 +222,8 @@ dialog .overflow-y-auto {
 
 .x-spreadsheet-bottombar .x-spreadsheet-menu > li.active {
   background: var(--paper) !important;
-  color: var(--accent) !important;
-  border-bottom: 2px solid var(--accent) !important;
+  color: var(--accent-text) !important;
+  border-bottom: 2px solid var(--accent-text) !important;
   font-weight: 600 !important;
 }
 

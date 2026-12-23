@@ -72,33 +72,22 @@ function detectImageFormat(
   return null;
 }
 
-function isSafeZipPath(path: string): boolean {
-  if (!path || path.includes("\0") || path.includes("\\")) return false;
-  const parts = path.split("/");
-  for (const part of parts) {
-    if (part === "..") return false;
-  }
-  return true;
-}
-
-function normalizeZipPath(path: string): string {
-  const cleaned = path.replace(/\\/g, "/").replace(/^\/+/, "");
+function resolveRelTarget(baseDir: string, target: string): string | null {
+  if (!target || target.includes("\0") || target.includes("\\")) return null;
+  const combined = target.startsWith("/") ? target : `${baseDir}/${target}`;
   const segments: string[] = [];
-  for (const part of cleaned.split("/")) {
+  for (const part of combined.replace(/^\/+/, "").split("/")) {
     if (!part || part === ".") continue;
     if (part === "..") {
+      // Reject traversal above archive root
+      if (segments.length === 0) return null;
       segments.pop();
     } else {
       segments.push(part);
     }
   }
+  if (segments.length === 0) return null;
   return "/" + segments.join("/");
-}
-
-function resolveRelTarget(baseDir: string, target: string): string | null {
-  if (!isSafeZipPath(target)) return null;
-  if (target.startsWith("/")) return normalizeZipPath(target);
-  return normalizeZipPath(`${baseDir}/${target}`);
 }
 
 function makeAssetId(bytes: Uint8Array, fallbackIndex = 0): string {
@@ -178,13 +167,18 @@ async function measureImageDimensions(
     try {
       const dims = await new Promise<{ width: number; height: number }>((resolve, reject) => {
         const img = new Image();
+        const timer = setTimeout(() => resolve(headerDims), 500);
         img.onload = () => {
+          clearTimeout(timer);
           resolve({
             width: img.naturalWidth || headerDims.width,
             height: img.naturalHeight || headerDims.height,
           });
         };
-        img.onerror = () => reject(new Error("decode failed"));
+        img.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error("decode failed"));
+        };
         img.src = url;
       });
       return dims;
@@ -508,18 +502,23 @@ export async function extractAssetsFromXlsxBuffer(
 
     const metaDoc = parseXml(metadataXml);
     if (metaDoc) {
+      const futureMeta = getByLocalName(metaDoc, "futureMetadata")[0];
       const valueMeta = getByLocalName(metaDoc, "valueMetadata")[0];
-      if (valueMeta) {
-        const bks = getByLocalName(valueMeta, "bk");
-        bks.forEach((bk, bkIdx) => {
-          const rvb = getByLocalName(bk, "rvb")[0];
-          const rvIdx = rvb ? parseInt(rvb.getAttribute("i") ?? "-1", 10) : -1;
-          const assetId = rvIdx >= 0 && rvIdx < rvToAssetId.length ? rvToAssetId[rvIdx] : null;
-          if (assetId) {
-            vmToAssetId.set(bkIdx + 1, assetId);
-          }
-        });
-      }
+      const futureBks = futureMeta ? getByLocalName(futureMeta, "bk") : [];
+      const valueBks = valueMeta ? getByLocalName(valueMeta, "bk") : [];
+      valueBks.forEach((bk, bkIdx) => {
+        const rc = getByLocalName(bk, "rc")[0];
+        const futureIdx = rc ? parseInt(rc.getAttribute("v") ?? String(bkIdx), 10) : bkIdx;
+        const targetFutureBk = futureBks[futureIdx] ?? futureBks[bkIdx];
+        const rvb = targetFutureBk
+          ? getByLocalName(targetFutureBk, "rvb")[0]
+          : getByLocalName(bk, "rvb")[0];
+        const rvIdx = rvb ? parseInt(rvb.getAttribute("i") ?? "-1", 10) : futureIdx;
+        const assetId = rvIdx >= 0 && rvIdx < rvToAssetId.length ? rvToAssetId[rvIdx] : null;
+        if (assetId) {
+          vmToAssetId.set(bkIdx + 1, assetId);
+        }
+      });
     }
   }
 

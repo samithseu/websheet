@@ -7,6 +7,8 @@
     "dev": "vp dev --port 3000",
     "build": "tsc -b && vp build",
     "lint": "vp lint",
+    "test": "vp test run",
+    "test:e2e": "playwright test",
     "preview": "vp preview --port 3000",
     "prepare": "vp config"
   },
@@ -18,12 +20,16 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "autoprefixer": "^10.7.0",
+    "fake-indexeddb": "^6.2.9",
+    "happy-dom": "^21.0.4",
     "oxc-transform-react": "^0.158.0",
     "postcss": "^8.5.33",
     "tailwindcss": "^4.3.5",
