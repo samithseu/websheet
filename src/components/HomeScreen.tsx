@@ -307,7 +307,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             type="button"
             onClick={onNewSpreadsheet}
-            className="group ui-card ui-card-action text-left p-6 sm:p-7 justify-between gap-6"
+            className="group ui-card ui-card-action rounded-t-[11px] sm:rounded-tr-none sm:rounded-l-[11px] text-left p-6 sm:p-7 justify-between gap-6"
           >
             <div className="flex items-start justify-between">
               <div className="w-10 h-10 rounded-lg bg-surface border border-edge text-ink flex items-center justify-center group-hover:bg-[var(--accent)] group-hover:text-white group-hover:border-[var(--accent-border)] transition-colors">
@@ -332,7 +332,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             type="button"
             onClick={onOpenFileClick}
-            className={`group ui-card ui-card-action text-left p-6 sm:p-7 justify-between gap-6 ${
+            className={`group ui-card ui-card-action rounded-b-[11px] sm:rounded-bl-none sm:rounded-r-[11px] text-left p-6 sm:p-7 justify-between gap-6 ${
               isDropZoneActive ? "!bg-fill" : ""
             }`}
           >
@@ -383,7 +383,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
 
           <div className="ui-hairline-grid grid-cols-1 sm:grid-cols-3 rounded-xl overflow-hidden border border-line">
-            {SAMPLE_TEMPLATES.map((tmpl) => {
+            {SAMPLE_TEMPLATES.map((tmpl, index) => {
               let IconComponent = FileSpreadsheet;
               let categoryTag = "General";
               let featureBadge = "Formulas";
@@ -402,12 +402,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 featureBadge = "Weighted GPA";
               }
 
+              const cornerClass =
+                index === 0
+                  ? "rounded-t-[11px] sm:rounded-tr-none sm:rounded-l-[11px]"
+                  : index === SAMPLE_TEMPLATES.length - 1
+                    ? "rounded-b-[11px] sm:rounded-bl-none sm:rounded-r-[11px]"
+                    : "";
+
               return (
                 <button
                   key={tmpl.id}
                   type="button"
                   onClick={() => onSelectTemplate(tmpl.id)}
-                  className="group ui-card-link p-4 text-left justify-between gap-3"
+                  className={`group ui-card-link ${cornerClass} p-4 text-left justify-between gap-3`}
                 >
                   <div className="flex items-center justify-between w-full">
                     <span className="ui-icon-tile text-ink group-hover:bg-fill group-hover:border-edge group-hover:text-ink transition-colors">
