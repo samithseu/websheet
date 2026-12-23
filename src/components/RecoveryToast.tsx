@@ -39,7 +39,7 @@ export const RecoveryToast: React.FC<RecoveryToastProps> = ({ toast, onDismiss }
       <div
         role="status"
         aria-live="polite"
-        className={`ui-dock gap-2.5 px-3.5 py-2 text-xs text-ink ${
+        className={`ui-dock gap-2.5 px-4 py-2 text-xs text-ink ${
           toast.tone === "warning" ? "border-[var(--warning)] bg-[var(--warning-tint)]" : ""
         }`}
       >

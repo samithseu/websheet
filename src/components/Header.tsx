@@ -69,6 +69,8 @@ interface HeaderProps {
   onInstallClick?: () => void;
 }
 
+const MENUBAR_MENU_IDS = new Set(["menu-file", "menu-edit", "menu-insert", "menu-templates"]);
+
 export const Header: React.FC<HeaderProps> = ({
   filename,
   onFilenameChange,
@@ -113,6 +115,7 @@ export const Header: React.FC<HeaderProps> = ({
   const insertBtnRef = useRef<HTMLButtonElement>(null);
   const templatesBtnRef = useRef<HTMLButtonElement>(null);
   const exportBtnRef = useRef<HTMLButtonElement>(null);
+  const lastHoverOpenedRef = useRef<{ menuId: string; at: number } | null>(null);
 
   const triggerMap: Record<string, React.RefObject<HTMLButtonElement | null>> = {
     "menu-file": fileBtnRef,
@@ -175,7 +178,7 @@ export const Header: React.FC<HeaderProps> = ({
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  });
+  }, [openMenuId]);
 
   // Synchronously restore focus to originating [popovertarget] trigger before running menu action
   const closePopover = (e: React.MouseEvent<HTMLElement>) => {
@@ -217,10 +220,43 @@ export const Header: React.FC<HeaderProps> = ({
 
   const handlePopoverToggle = (menuId: string, e: React.ToggleEvent<HTMLDivElement>) => {
     if (e.newState === "open") {
+      if (e.currentTarget.matches(":popover-open")) {
+        setOpenMenuId(menuId);
+        positionPopover(e.currentTarget, triggerMap[menuId]?.current ?? null);
+      }
+    } else {
+      setOpenMenuId((prev) => (prev === menuId ? null : prev));
+    }
+  };
+
+  const handleMenubarPointerEnter = (menuId: string, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === "touch") return;
+    const anyMenubarOpen =
+      (openMenuId !== null && MENUBAR_MENU_IDS.has(openMenuId)) ||
+      Array.from(MENUBAR_MENU_IDS).some((id) =>
+        document.getElementById(id)?.matches(":popover-open"),
+      );
+    if (!anyMenubarOpen) return;
+    const nextPopover = document.getElementById(menuId) as
+      | (HTMLElement & { showPopover?: () => void })
+      | null;
+    if (!nextPopover || nextPopover.matches(":popover-open")) return;
+    if (typeof nextPopover.showPopover === "function") {
+      nextPopover.showPopover();
       setOpenMenuId(menuId);
-      positionPopover(e.currentTarget, triggerMap[menuId]?.current ?? null);
-    } else if (openMenuId === menuId) {
-      setOpenMenuId(null);
+      positionPopover(nextPopover, triggerMap[menuId]?.current ?? null);
+      lastHoverOpenedRef.current = { menuId, at: performance.now() };
+      e.currentTarget.focus({ preventScroll: true });
+    }
+  };
+
+  const handleMenubarClick = (menuId: string, e: React.MouseEvent<HTMLButtonElement>) => {
+    if (
+      lastHoverOpenedRef.current?.menuId === menuId &&
+      performance.now() - lastHoverOpenedRef.current.at < 400
+    ) {
+      e.preventDefault();
+      lastHoverOpenedRef.current = null;
     }
   };
 
@@ -373,11 +409,11 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
 
           {/* Split Save Button */}
-          <div className="inline-flex items-center">
+          <div className="inline-flex items-stretch" role="group" aria-label="Save and export">
             <button
               type="button"
               onClick={() => onExport("xlsx")}
-              className="ui-btn-primary ui-btn-sm rounded-r-none border-r-0 gap-1.5"
+              className="ui-btn-primary ui-btn-sm rounded-r-none border-r-0 gap-1.5 focus-visible:relative focus-visible:z-10"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Save (.xlsx)</span>
@@ -389,7 +425,9 @@ export const Header: React.FC<HeaderProps> = ({
               aria-haspopup="menu"
               aria-expanded={openMenuId === "menu-export"}
               aria-label="More export options"
-              className="ui-btn-primary ui-btn-sm rounded-l-none px-2 border-l border-white/25"
+              className={`ui-btn-primary ui-btn-sm rounded-l-none px-2 border-l-white/25 focus-visible:relative focus-visible:z-10 ${
+                openMenuId === "menu-export" ? "bg-[var(--accent-hover)]" : ""
+              }`}
               title="More export options"
             >
               <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
@@ -450,7 +488,11 @@ export const Header: React.FC<HeaderProps> = ({
             popoverTarget="menu-file"
             aria-haspopup="menu"
             aria-expanded={openMenuId === "menu-file"}
-            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors whitespace-nowrap"
+            onPointerEnter={(e) => handleMenubarPointerEnter("menu-file", e)}
+            onClick={(e) => handleMenubarClick("menu-file", e)}
+            className={`h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors whitespace-nowrap ${
+              openMenuId === "menu-file" ? "bg-fill text-ink" : ""
+            }`}
           >
             File
           </button>
@@ -462,7 +504,11 @@ export const Header: React.FC<HeaderProps> = ({
             popoverTarget="menu-edit"
             aria-haspopup="menu"
             aria-expanded={openMenuId === "menu-edit"}
-            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors whitespace-nowrap"
+            onPointerEnter={(e) => handleMenubarPointerEnter("menu-edit", e)}
+            onClick={(e) => handleMenubarClick("menu-edit", e)}
+            className={`h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors whitespace-nowrap ${
+              openMenuId === "menu-edit" ? "bg-fill text-ink" : ""
+            }`}
           >
             Edit
           </button>
@@ -474,7 +520,11 @@ export const Header: React.FC<HeaderProps> = ({
             popoverTarget="menu-insert"
             aria-haspopup="menu"
             aria-expanded={openMenuId === "menu-insert"}
-            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap"
+            onPointerEnter={(e) => handleMenubarPointerEnter("menu-insert", e)}
+            onClick={(e) => handleMenubarClick("menu-insert", e)}
+            className={`h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap ${
+              openMenuId === "menu-insert" ? "bg-fill text-ink" : ""
+            }`}
           >
             <Plus className="w-3 h-3" aria-hidden="true" />
             <span>Insert</span>
@@ -487,7 +537,11 @@ export const Header: React.FC<HeaderProps> = ({
             popoverTarget="menu-templates"
             aria-haspopup="menu"
             aria-expanded={openMenuId === "menu-templates"}
-            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap"
+            onPointerEnter={(e) => handleMenubarPointerEnter("menu-templates", e)}
+            onClick={(e) => handleMenubarClick("menu-templates", e)}
+            className={`h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap ${
+              openMenuId === "menu-templates" ? "bg-fill text-ink" : ""
+            }`}
           >
             <Sparkles className="w-3 h-3" aria-hidden="true" />
             <span>Templates</span>
