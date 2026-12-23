@@ -136,7 +136,7 @@ function xSpreadsheetHooksPlugin(): Plugin {
       out = replaceExact(
         out,
         `n.rect(Ee(r+1),Ee(i+1),xe(o-2),xe(a-2)),n.clip(),n.fill(),e(),n.restore()`,
-        `var __hb=Boolean(t.borderTop||t.borderRight||t.borderBottom||t.borderLeft);__hb?n.rect(xe(r+1),xe(i+1),Math.max(0,xe(r+o-1)-xe(r+1)),Math.max(0,xe(i+a-1)-xe(i+1))):n.rect(xe(r),xe(i),Math.max(0,xe(r+o)-xe(r)-1),Math.max(0,xe(i+a)-xe(i)-1)),n.clip(),n.fill(),e(),n.restore()`,
+        `((t.borderTop||t.borderRight||t.borderBottom||t.borderLeft)?n.rect(xe(r+1),xe(i+1),Math.max(0,xe(r+o-1)-xe(r+1)),Math.max(0,xe(i+a-1)-xe(i+1))):n.rect(xe(r),xe(i),Math.max(0,xe(r+o)-xe(r)-1),Math.max(0,xe(i+a)-xe(i)-1))),n.clip(),n.fill(),e(),n.restore()`,
         "Draw.rect integer-snap",
       );
       out = replaceExact(

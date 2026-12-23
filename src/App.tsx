@@ -178,6 +178,10 @@ export function App() {
     [announce],
   );
 
+  const handleDismissToast = useCallback(() => {
+    setToast(null);
+  }, []);
+
   // Pre-open IndexedDB & probe recoverable session on boot
   useEffect(() => {
     let cancelled = false;
@@ -739,6 +743,77 @@ export function App() {
     [],
   );
 
+  const handleDataChange = useCallback((newData: XSpreadsheetData) => {
+    setSpreadsheetData((prev) => (prev === newData ? prev : newData));
+  }, []);
+
+  const handleFilenameChange = useCallback(
+    (next: string) => {
+      setFilename(next);
+      scheduleAutosave();
+    },
+    [scheduleAutosave],
+  );
+
+  const handleOpenFileAction = useCallback(() => {
+    void handleOpenFileClick();
+  }, [handleOpenFileClick]);
+
+  const handleExportAction = useCallback(
+    (fmt: "xlsx" | "csv" | "json" | "html") => {
+      void handleExport(fmt);
+    },
+    [handleExport],
+  );
+
+  const handleUndo = useCallback(() => {
+    gridRef.current?.undo();
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    gridRef.current?.redo();
+  }, []);
+
+  const handleRequestDeleteSheet = useCallback(() => {
+    gridRef.current?.deleteCurrentSheet();
+  }, []);
+
+  const handleOpenFindReplace = useCallback(() => {
+    setIsFindReplaceOpen(true);
+  }, []);
+
+  const handleOpenFormulaGuide = useCallback(() => {
+    setIsFormulaGuideOpen(true);
+  }, []);
+
+  const handleOpenPrivacyModal = useCallback(() => {
+    setIsPrivacyModalOpen(true);
+  }, []);
+
+  const handleOpenShortcutsModal = useCallback(() => {
+    setIsShortcutsModalOpen(true);
+  }, []);
+
+  const handleInsertImageInCell = useCallback(() => {
+    triggerImagePick("in-cell");
+  }, [triggerImagePick]);
+
+  const handleInsertImageOverCell = useCallback(() => {
+    triggerImagePick("over-cell");
+  }, [triggerImagePick]);
+
+  const handleFocusGrid = useCallback(() => {
+    gridRef.current?.focusGrid();
+  }, []);
+
+  const handleInstallAction = useCallback(() => {
+    void handleInstallClick();
+  }, [handleInstallClick]);
+
+  const handleJumpToCoord = useCallback((coord: string) => {
+    return gridRef.current?.jumpToCellCoord(coord) ?? false;
+  }, []);
+
   // Window-level drag & drop
   useEffect(() => {
     let dragCounter = 0;
@@ -795,6 +870,13 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
+      if (
+        e.key === "Escape" &&
+        document.activeElement instanceof HTMLTextAreaElement &&
+        document.activeElement.closest(".ws-overlay-viewport")
+      ) {
+        return;
+      }
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       const inEditor = stateRef.current.currentView === "editor";
@@ -845,7 +927,7 @@ export function App() {
       {currentView === "home" ? (
         <HomeScreen
           onNewSpreadsheet={handleStartNewSpreadsheet}
-          onOpenFileClick={() => void handleOpenFileClick()}
+          onOpenFileClick={handleOpenFileAction}
           onSelectTemplate={handleSelectTemplate}
           hasActiveSession={hasActiveSession}
           activeFilename={filename}
@@ -855,44 +937,41 @@ export function App() {
           onDiscardRecovery={handleDiscardRecovery}
           themePreference={themePreference}
           onThemeChange={handleThemeChange}
-          onOpenPrivacyModal={() => setIsPrivacyModalOpen(true)}
-          onOpenShortcutsModal={() => setIsShortcutsModalOpen(true)}
+          onOpenPrivacyModal={handleOpenPrivacyModal}
+          onOpenShortcutsModal={handleOpenShortcutsModal}
           deferredInstallPrompt={deferredInstallPrompt}
-          onInstallClick={() => void handleInstallClick()}
+          onInstallClick={handleInstallAction}
           onDropFile={(f) => void handleFileUpload(f)}
         />
       ) : (
         <>
           <Header
             filename={filename}
-            onFilenameChange={(next) => {
-              setFilename(next);
-              scheduleAutosave();
-            }}
+            onFilenameChange={handleFilenameChange}
             onNavigateHome={handleNavigateHome}
             onRequestNewSpreadsheet={handleRequestNewSpreadsheet}
-            onOpenFileClick={() => void handleOpenFileClick()}
-            onExport={(fmt) => void handleExport(fmt)}
+            onOpenFileClick={handleOpenFileAction}
+            onExport={handleExportAction}
             onPrint={handlePrint}
-            onUndo={() => gridRef.current?.undo()}
-            onRedo={() => gridRef.current?.redo()}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
             onRequestClearSheet={handleRequestClearSheet}
-            onRequestDeleteSheet={() => gridRef.current?.deleteCurrentSheet()}
-            onOpenFindReplace={() => setIsFindReplaceOpen(true)}
-            onOpenFormulaGuide={() => setIsFormulaGuideOpen(true)}
-            onOpenPrivacyModal={() => setIsPrivacyModalOpen(true)}
-            onOpenShortcutsModal={() => setIsShortcutsModalOpen(true)}
+            onRequestDeleteSheet={handleRequestDeleteSheet}
+            onOpenFindReplace={handleOpenFindReplace}
+            onOpenFormulaGuide={handleOpenFormulaGuide}
+            onOpenPrivacyModal={handleOpenPrivacyModal}
+            onOpenShortcutsModal={handleOpenShortcutsModal}
             onRequestLoadTemplate={handleRequestLoadTemplate}
             closedSheetCount={closedSheets.length}
             onRestoreClosedSheet={handleRestoreClosedSheet}
-            onInsertImageInCell={() => triggerImagePick("in-cell")}
-            onInsertImageOverCell={() => triggerImagePick("over-cell")}
+            onInsertImageInCell={handleInsertImageInCell}
+            onInsertImageOverCell={handleInsertImageOverCell}
             onInsertTextbox={handleInsertTextbox}
             themePreference={themePreference}
             onThemeChange={handleThemeChange}
-            onFocusGrid={() => gridRef.current?.focusGrid()}
+            onFocusGrid={handleFocusGrid}
             deferredInstallPrompt={deferredInstallPrompt}
-            onInstallClick={() => void handleInstallClick()}
+            onInstallClick={handleInstallAction}
           />
 
           <FormulaBar
@@ -900,9 +979,9 @@ export function App() {
             activeCellText={activeCellText}
             onCommitCellText={handleCommitCellText}
             onTextChange={handleFormulaBarTextChange}
-            onOpenFormulaGuide={() => setIsFormulaGuideOpen(true)}
-            onJumpToCoord={(coord) => gridRef.current?.jumpToCellCoord(coord) ?? false}
-            onFocusGrid={() => gridRef.current?.focusGrid()}
+            onOpenFormulaGuide={handleOpenFormulaGuide}
+            onJumpToCoord={handleJumpToCoord}
+            onFocusGrid={handleFocusGrid}
             selectionStats={selectionStats}
           />
 
@@ -912,7 +991,7 @@ export function App() {
               initialData={spreadsheetData}
               assets={workbookAssets}
               onAssetsChange={setWorkbookAssets}
-              onDataChange={(newData) => setSpreadsheetData(newData)}
+              onDataChange={handleDataChange}
               onSheetDirty={scheduleAutosave}
               onSheetDeleted={handleSheetDeleted}
               onActiveCellChange={handleActiveCellChange}
@@ -986,7 +1065,7 @@ export function App() {
         )}
       </Suspense>
 
-      <RecoveryToast toast={toast} onDismiss={() => setToast(null)} />
+      <RecoveryToast toast={toast} onDismiss={handleDismissToast} />
 
       {/* Polite global screen-reader announcer */}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">

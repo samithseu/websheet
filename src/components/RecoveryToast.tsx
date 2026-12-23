@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { RotateCcw, X } from "lucide-react";
 
 export interface RecoveryToastItem {
@@ -16,15 +16,25 @@ export interface RecoveryToastProps {
   onDismiss: () => void;
 }
 
-export const RecoveryToast: React.FC<RecoveryToastProps> = ({ toast, onDismiss }) => {
+export const RecoveryToast = memo(function RecoveryToast({ toast, onDismiss }: RecoveryToastProps) {
   const [paused, setPaused] = useState(false);
+  const onDismissRef = useRef(onDismiss);
 
   useEffect(() => {
-    if (!toast || paused) return;
-    const ms = toast.durationMs ?? 8000;
-    const timer = window.setTimeout(onDismiss, ms);
+    onDismissRef.current = onDismiss;
+  }, [onDismiss]);
+
+  const toastId = toast?.id;
+  const toastDurationMs = toast?.durationMs;
+
+  useEffect(() => {
+    if (!toastId || paused) return;
+    const ms = toastDurationMs ?? 8000;
+    const timer = window.setTimeout(() => {
+      onDismissRef.current();
+    }, ms);
     return () => window.clearTimeout(timer);
-  }, [toast, paused, onDismiss]);
+  }, [toastId, toastDurationMs, paused]);
 
   if (!toast) return null;
 
@@ -71,4 +81,4 @@ export const RecoveryToast: React.FC<RecoveryToastProps> = ({ toast, onDismiss }
       </div>
     </div>
   );
-};
+});

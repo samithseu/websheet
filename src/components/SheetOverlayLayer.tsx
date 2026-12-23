@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, ImageDown, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ImageDown, Pencil, Trash2 } from "lucide-react";
 import type { XSpreadsheetDataProxy } from "../types/spreadsheet";
 import type {
+  AnchorPoint,
   FloatingImageObject,
   SheetOverlayObject,
   TextboxObject,
@@ -19,576 +20,830 @@ export interface SheetOverlayLayerProps {
   onUpdateOverlays: (sheetName: string, next: SheetOverlayObject[]) => void;
   onConvertImageToCell?: (obj: FloatingImageObject) => void;
   onAnnounce?: (message: string) => void;
-  scrollVersion: number;
+  scrollSyncRef: React.MutableRefObject<((sx: number, sy: number) => void) | null>;
+  layoutVersion: number;
 }
 
 const DEFAULT_COL_WIDTH = 100;
 const DEFAULT_ROW_HEIGHT = 25;
 const HEADER_COL_WIDTH = 60;
 const HEADER_ROW_HEIGHT = 25;
+const MIN_OVERLAY_W = 32;
+const MIN_OVERLAY_H = 24;
+const DOCK_OFFSET_Y = 44;
 
 type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
-function getAnchorPosition(
-  dataProxy: XSpreadsheetDataProxy | null,
-  from: SheetOverlayObject["from"],
-): { x: number; y: number } {
-  if (!dataProxy) {
-    return {
-      x: HEADER_COL_WIDTH + from.col * DEFAULT_COL_WIDTH + from.colOffPx,
-      y: HEADER_ROW_HEIGHT + from.row * DEFAULT_ROW_HEIGHT + from.rowOffPx,
-    };
-  }
-  const indexWidth = dataProxy.cols?.indexWidth ?? HEADER_COL_WIDTH;
-  const headerHeight = dataProxy.rows?.height ?? HEADER_ROW_HEIGHT;
-  const colX =
-    typeof dataProxy.cols?.sumWidth === "function"
-      ? dataProxy.cols.sumWidth(0, from.col)
-      : from.col * DEFAULT_COL_WIDTH;
-  const rowY =
-    typeof dataProxy.rows?.sumHeight === "function"
-      ? dataProxy.rows.sumHeight(0, from.row)
-      : from.row * DEFAULT_ROW_HEIGHT;
+const RESIZE_HANDLES: ReadonlyArray<{
+  id: ResizeHandle;
+  style: React.CSSProperties;
+  cursor: string;
+}> = [
+  { id: "nw", style: { left: -5, top: -5 }, cursor: "nwse-resize" },
+  {
+    id: "n",
+    style: { left: "50%", top: -5, transform: "translateX(-50%)" },
+    cursor: "ns-resize",
+  },
+  { id: "ne", style: { right: -5, top: -5 }, cursor: "nesw-resize" },
+  {
+    id: "e",
+    style: { right: -5, top: "50%", transform: "translateY(-50%)" },
+    cursor: "ew-resize",
+  },
+  { id: "se", style: { right: -5, bottom: -5 }, cursor: "nwse-resize" },
+  {
+    id: "s",
+    style: { left: "50%", bottom: -5, transform: "translateX(-50%)" },
+    cursor: "ns-resize",
+  },
+  { id: "sw", style: { left: -5, bottom: -5 }, cursor: "nesw-resize" },
+  {
+    id: "w",
+    style: { left: -5, top: "50%", transform: "translateY(-50%)" },
+    cursor: "ew-resize",
+  },
+];
+
+interface DraftGeometry {
+  id: string;
+  from: AnchorPoint;
+  widthPx: number;
+  heightPx: number;
+}
+
+function getHeaderDimensions(dataProxy: XSpreadsheetDataProxy | null): {
+  indexWidth: number;
+  headerHeight: number;
+} {
   return {
-    x: indexWidth + colX + from.colOffPx,
-    y: headerHeight + rowY + from.rowOffPx,
+    indexWidth: dataProxy?.cols?.indexWidth ?? HEADER_COL_WIDTH,
+    headerHeight: dataProxy?.rows?.height ?? HEADER_ROW_HEIGHT,
   };
 }
 
-export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = ({
-  portalContainer,
-  dataProxy,
-  sheetName,
-  assets,
-  selectedId,
-  onSelectId,
-  onUpdateOverlays,
-  onConvertImageToCell,
-  onAnnounce,
-  scrollVersion,
-}) => {
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const urlCacheRef = useRef<Map<string, string>>(new Map());
-  const dragRef = useRef<{
-    id: string;
-    mode: "move" | ResizeHandle;
-    startX: number;
-    startY: number;
-    originColOff: number;
-    originRowOff: number;
-    originW: number;
-    originH: number;
-  } | null>(null);
+function getBodyPosition(
+  dataProxy: XSpreadsheetDataProxy | null,
+  from: AnchorPoint,
+): { x: number; y: number } {
+  const colX =
+    typeof dataProxy?.cols?.sumWidth === "function"
+      ? dataProxy.cols.sumWidth(0, from.col)
+      : from.col * DEFAULT_COL_WIDTH;
+  const rowY =
+    typeof dataProxy?.rows?.sumHeight === "function"
+      ? dataProxy.rows.sumHeight(0, from.row)
+      : from.row * DEFAULT_ROW_HEIGHT;
+  return {
+    x: colX + from.colOffPx,
+    y: rowY + from.rowOffPx,
+  };
+}
 
-  const overlays = useMemo(
-    () => assets.overlaysBySheet[sheetName] ?? [],
-    [assets.overlaysBySheet, sheetName],
-  );
+/**
+ * Converts grid-body pixel coordinates (relative to the sheet cell area origin)
+ * back to a clamped `{ col, row, colOffPx, rowOffPx }` AnchorPoint.
+ * Bounded by `cols.len - 1` / `rows.len - 1` so hidden 0px rows/cols never loop.
+ */
+function xyToAnchor(
+  dataProxy: XSpreadsheetDataProxy | null,
+  nextX: number,
+  nextY: number,
+): AnchorPoint {
+  const maxCol = Math.max(0, (dataProxy?.cols?.len ?? 26) - 1);
+  const maxRow = Math.max(0, (dataProxy?.rows?.len ?? 100) - 1);
 
-  // Sync scroll position via direct DOM translate3d (zero React re-renders during scroll)
-  useEffect(() => {
-    const track = trackRef.current;
-    if (!track || !dataProxy) return;
-    const sx = dataProxy.scroll?.x ?? 0;
-    const sy = dataProxy.scroll?.y ?? 0;
-    track.style.transform = `translate3d(${-sx}px, ${-sy}px, 0)`;
-  }, [dataProxy, scrollVersion]);
-
-  // Manage ObjectURLs for floating images with cleanup on eviction/unmount
-  const assetUrls = useMemo(() => {
-    const needed = new Set<string>();
-    for (const item of overlays) {
-      if (item.kind === "image" && assets.media[item.assetId]) {
-        needed.add(item.assetId);
-      }
+  let col = 0;
+  let remX = Math.max(0, nextX);
+  while (col < maxCol) {
+    const w = dataProxy?.cols?.getWidth?.(col) ?? DEFAULT_COL_WIDTH;
+    if (w <= 0) {
+      col++;
+      continue;
     }
-    const cache = urlCacheRef.current;
-    for (const [id, url] of cache.entries()) {
-      if (!needed.has(id)) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // ignore
+    if (remX < w) break;
+    remX -= w;
+    col++;
+  }
+
+  let row = 0;
+  let remY = Math.max(0, nextY);
+  while (row < maxRow) {
+    const h = dataProxy?.rows?.getHeight?.(row) ?? DEFAULT_ROW_HEIGHT;
+    if (h <= 0) {
+      row++;
+      continue;
+    }
+    if (remY < h) break;
+    remY -= h;
+    row++;
+  }
+
+  return {
+    col,
+    row,
+    colOffPx: Math.round(remX),
+    rowOffPx: Math.round(remY),
+  };
+}
+
+export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
+  ({
+    portalContainer,
+    dataProxy,
+    sheetName,
+    assets,
+    selectedId,
+    onSelectId,
+    onUpdateOverlays,
+    onConvertImageToCell,
+    onAnnounce,
+    scrollSyncRef,
+    layoutVersion,
+  }) => {
+    const [editingId, setEditingId] = useState<string | null>(null);
+    const [textDraft, setTextDraft] = useState("");
+    const [draft, setDraft] = useState<DraftGeometry | null>(null);
+    const [draggingId, setDraggingId] = useState<string | null>(null);
+
+    const viewportRef = useRef<HTMLDivElement | null>(null);
+    const trackRef = useRef<HTMLDivElement | null>(null);
+    const dockRef = useRef<HTMLDivElement | null>(null);
+    const urlCacheRef = useRef<Map<string, string>>(new Map());
+    const deletedIdsRef = useRef<Set<string>>(new Set());
+    const editingIdRef = useRef<string | null>(null);
+    const textDraftRef = useRef("");
+    const draftRef = useRef<DraftGeometry | null>(null);
+
+    const dragRef = useRef<{
+      id: string;
+      mode: "move" | ResizeHandle;
+      startClientX: number;
+      startClientY: number;
+      originBodyX: number;
+      originBodyY: number;
+      originW: number;
+      originH: number;
+    } | null>(null);
+
+    const overlays = useMemo(
+      () => assets.overlaysBySheet[sheetName] ?? [],
+      [assets.overlaysBySheet, sheetName],
+    );
+    const overlaysRef = useRef(overlays);
+    const dataProxyRef = useRef(dataProxy);
+    const selectedIdRef = useRef(selectedId);
+
+    useEffect(() => {
+      overlaysRef.current = overlays;
+      dataProxyRef.current = dataProxy;
+      selectedIdRef.current = selectedId;
+      editingIdRef.current = editingId;
+      textDraftRef.current = textDraft;
+      draftRef.current = draft;
+    });
+
+    const selectedItem = useMemo(
+      () => overlays.find((o) => o.id === selectedId) ?? null,
+      [overlays, selectedId],
+    );
+    const selectedItemRef = useRef<SheetOverlayObject | null>(selectedItem);
+    useEffect(() => {
+      selectedItemRef.current = selectedItem;
+    });
+
+    const applyOverlayScrollAndDock = useCallback((sx: number, sy: number) => {
+      const track = trackRef.current;
+      if (track) {
+        track.style.transform = `translate3d(${-sx}px, ${-sy}px, 0)`;
+      }
+
+      const dock = dockRef.current;
+      const item = selectedItemRef.current;
+      const proxy = dataProxyRef.current;
+      if (!dock || !item) return;
+
+      const activeDraft =
+        draftRef.current && draftRef.current.id === item.id ? draftRef.current : null;
+      const activeFrom = activeDraft ? activeDraft.from : item.from;
+      const activeH = activeDraft ? activeDraft.heightPx : item.heightPx;
+      const { indexWidth, headerHeight } = getHeaderDimensions(proxy);
+      const bodyPos = getBodyPosition(proxy, activeFrom);
+
+      const x = indexWidth + bodyPos.x;
+      const y = headerHeight + bodyPos.y;
+      const vpW = viewportRef.current?.clientWidth || 1000;
+      const dockW = dock.offsetWidth || 240;
+
+      const clampedLeft = Math.max(8, Math.min(x - sx, Math.max(8, vpW - dockW - 8)));
+      const aboveTop = y - sy - DOCK_OFFSET_Y;
+      const top = aboveTop < headerHeight + 4 ? y - sy + activeH + 8 : aboveTop;
+
+      dock.style.left = `${clampedLeft}px`;
+      dock.style.top = `${Math.max(4, top)}px`;
+    }, []);
+
+    // Register imperative zero-re-render scroll sync callback strictly inside useEffect (React 19 Compiler rule)
+    useEffect(() => {
+      scrollSyncRef.current = applyOverlayScrollAndDock;
+      return () => {
+        if (scrollSyncRef.current === applyOverlayScrollAndDock) {
+          scrollSyncRef.current = null;
         }
-        cache.delete(id);
+      };
+    }, [scrollSyncRef, applyOverlayScrollAndDock]);
+
+    // Sync initial track & dock position on mount, selection, layoutVersion, or geometry changes
+    useLayoutEffect(() => {
+      const proxy = dataProxy;
+      const sx = proxy?.scroll?.x ?? 0;
+      const sy = proxy?.scroll?.y ?? 0;
+      applyOverlayScrollAndDock(sx, sy);
+    }, [
+      dataProxy,
+      selectedId,
+      layoutVersion,
+      selectedItem,
+      draft,
+      portalContainer,
+      applyOverlayScrollAndDock,
+    ]);
+
+    // Manage ObjectURLs for floating images with cleanup on eviction/unmount
+    const assetUrls = useMemo(() => {
+      const needed = new Set<string>();
+      for (const item of overlays) {
+        if (item.kind === "image" && assets.media[item.assetId]) {
+          needed.add(item.assetId);
+        }
       }
-    }
-    for (const id of needed) {
-      if (!cache.has(id)) {
-        const asset = assets.media[id];
-        cache.set(
-          id,
-          URL.createObjectURL(new Blob([asset.bytes as BlobPart], { type: asset.mimeType })),
+      const cache = urlCacheRef.current;
+      for (const [id, url] of cache.entries()) {
+        if (!needed.has(id)) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // ignore
+          }
+          cache.delete(id);
+        }
+      }
+      for (const id of needed) {
+        if (!cache.has(id)) {
+          const asset = assets.media[id];
+          cache.set(
+            id,
+            URL.createObjectURL(new Blob([asset.bytes as BlobPart], { type: asset.mimeType })),
+          );
+        }
+      }
+      return new Map(cache);
+    }, [assets.media, overlays]);
+
+    useEffect(() => {
+      const cache = urlCacheRef.current;
+      return () => {
+        for (const url of cache.values()) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // ignore
+          }
+        }
+        cache.clear();
+      };
+    }, []);
+
+    if (!portalContainer) return null;
+
+    const updateItem = (id: string, patch: (item: SheetOverlayObject) => SheetOverlayObject) => {
+      if (deletedIdsRef.current.has(id)) return;
+      const currentList = overlaysRef.current;
+      if (!currentList.some((item) => item.id === id)) return;
+      const nextList = currentList.map((item) => (item.id === id ? patch(item) : item));
+      overlaysRef.current = nextList;
+      onUpdateOverlays(sheetName, nextList);
+    };
+
+    const flushTextDraft = (targetId?: string) => {
+      const activeEditId = targetId ?? editingIdRef.current;
+      if (!activeEditId || deletedIdsRef.current.has(activeEditId)) return;
+      const existing = overlaysRef.current.find((item) => item.id === activeEditId);
+      if (!existing || existing.kind !== "textbox") return;
+      const nextText = textDraftRef.current;
+      if (existing.text !== nextText) {
+        updateItem(activeEditId, (cur) =>
+          cur.kind === "textbox" ? { ...cur, text: nextText } : cur,
         );
       }
-    }
-    return new Map(cache);
-  }, [assets.media, overlays]);
+    };
 
-  useEffect(() => {
-    const cache = urlCacheRef.current;
-    return () => {
-      for (const url of cache.values()) {
-        try {
-          URL.revokeObjectURL(url);
-        } catch {
-          // ignore
-        }
+    const beginEditing = (item: TextboxObject) => {
+      if (deletedIdsRef.current.has(item.id)) return;
+      editingIdRef.current = item.id;
+      textDraftRef.current = item.text;
+      setTextDraft(item.text);
+      setEditingId(item.id);
+      onSelectId(item.id);
+    };
+
+    const finishEditing = (id: string) => {
+      if (!deletedIdsRef.current.has(id)) {
+        flushTextDraft(id);
       }
-      cache.clear();
-    };
-  }, []);
-
-  if (!portalContainer) return null;
-
-  const updateItem = (id: string, patch: (item: SheetOverlayObject) => SheetOverlayObject) => {
-    onUpdateOverlays(
-      sheetName,
-      overlays.map((item) => (item.id === id ? patch(item) : item)),
-    );
-  };
-
-  const deleteItem = (id: string) => {
-    onUpdateOverlays(
-      sheetName,
-      overlays.filter((item) => item.id !== id),
-    );
-    if (selectedId === id) onSelectId(null);
-    if (editingId === id) setEditingId(null);
-    onAnnounce?.("Overlay object deleted.");
-  };
-
-  const shiftZIndex = (id: string, delta: number) => {
-    onUpdateOverlays(
-      sheetName,
-      overlays.map((item) =>
-        item.id === id ? { ...item, zIndex: Math.max(1, item.zIndex + delta) } : item,
-      ),
-    );
-  };
-
-  const handlePointerDown = (
-    e: React.PointerEvent<HTMLElement>,
-    item: SheetOverlayObject,
-    mode: "move" | ResizeHandle,
-  ) => {
-    if (editingId === item.id) return;
-    e.stopPropagation();
-    onSelectId(item.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      id: item.id,
-      mode,
-      startX: e.clientX,
-      startY: e.clientY,
-      originColOff: item.from.colOffPx,
-      originRowOff: item.from.rowOffPx,
-      originW: item.widthPx,
-      originH: item.heightPx,
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLElement>, item: SheetOverlayObject) => {
-    const drag = dragRef.current;
-    if (!drag || drag.id !== item.id) return;
-    e.stopPropagation();
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-
-    if (drag.mode === "move") {
-      updateItem(item.id, (cur) => ({
-        ...cur,
-        from: {
-          ...cur.from,
-          colOffPx: Math.max(0, drag.originColOff + dx),
-          rowOffPx: Math.max(0, drag.originRowOff + dy),
-        },
-      }));
-      return;
-    }
-
-    let nextW = drag.originW;
-    let nextH = drag.originH;
-    let nextColOff = drag.originColOff;
-    let nextRowOff = drag.originRowOff;
-
-    if (drag.mode.includes("e")) nextW = Math.max(32, drag.originW + dx);
-    if (drag.mode.includes("s")) nextH = Math.max(24, drag.originH + dy);
-    if (drag.mode.includes("w")) {
-      const w = Math.max(32, drag.originW - dx);
-      nextColOff = Math.max(0, drag.originColOff + (drag.originW - w));
-      nextW = w;
-    }
-    if (drag.mode.includes("n")) {
-      const h = Math.max(24, drag.originH - dy);
-      nextRowOff = Math.max(0, drag.originRowOff + (drag.originH - h));
-      nextH = h;
-    }
-
-    updateItem(item.id, (cur) => ({
-      ...cur,
-      widthPx: nextW,
-      heightPx: nextH,
-      from: { ...cur.from, colOffPx: nextColOff, rowOffPx: nextRowOff },
-    }));
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
-    if (!dragRef.current) return;
-    e.stopPropagation();
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-    dragRef.current = null;
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>, item: SheetOverlayObject) => {
-    if (editingId === item.id) {
-      if (e.key === "Escape") {
-        e.stopPropagation();
+      if (editingIdRef.current === id) {
+        editingIdRef.current = null;
         setEditingId(null);
       }
-      return;
-    }
+    };
 
-    const step = e.shiftKey ? 10 : 1;
-    if (e.key === "Delete" || e.key === "Backspace") {
-      e.preventDefault();
-      e.stopPropagation();
-      deleteItem(item.id);
-    } else if (e.key === "Escape") {
-      e.stopPropagation();
-      onSelectId(null);
-    } else if (e.key === "Enter" && item.kind === "textbox") {
-      e.preventDefault();
-      e.stopPropagation();
-      setEditingId(item.id);
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      e.stopPropagation();
-      updateItem(item.id, (cur) => ({
-        ...cur,
-        from: { ...cur.from, colOffPx: Math.max(0, cur.from.colOffPx - step) },
-      }));
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      e.stopPropagation();
-      updateItem(item.id, (cur) => ({
-        ...cur,
-        from: { ...cur.from, colOffPx: cur.from.colOffPx + step },
-      }));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      e.stopPropagation();
-      updateItem(item.id, (cur) => ({
-        ...cur,
-        from: { ...cur.from, rowOffPx: Math.max(0, cur.from.rowOffPx - step) },
-      }));
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      e.stopPropagation();
-      updateItem(item.id, (cur) => ({
-        ...cur,
-        from: { ...cur.from, rowOffPx: cur.from.rowOffPx + step },
-      }));
-    }
-  };
+    const deleteItem = (id: string) => {
+      deletedIdsRef.current.add(id);
+      if (editingIdRef.current === id) {
+        editingIdRef.current = null;
+        setEditingId(null);
+      }
+      const nextList = overlaysRef.current.filter((item) => item.id !== id);
+      overlaysRef.current = nextList;
+      onUpdateOverlays(sheetName, nextList);
+      if (selectedId === id) onSelectId(null);
+      onAnnounce?.("Overlay object deleted.");
+    };
 
-  const selectedItem = overlays.find((o) => o.id === selectedId) ?? null;
-  const handles: Array<{ id: ResizeHandle; style: React.CSSProperties; cursor: string }> = [
-    { id: "nw", style: { left: -4, top: -4 }, cursor: "nwse-resize" },
-    {
-      id: "n",
-      style: { left: "50%", top: -4, transform: "translateX(-50%)" },
-      cursor: "ns-resize",
-    },
-    { id: "ne", style: { right: -4, top: -4 }, cursor: "nesw-resize" },
-    {
-      id: "e",
-      style: { right: -4, top: "50%", transform: "translateY(-50%)" },
-      cursor: "ew-resize",
-    },
-    { id: "se", style: { right: -4, bottom: -4 }, cursor: "nwse-resize" },
-    {
-      id: "s",
-      style: { left: "50%", bottom: -4, transform: "translateX(-50%)" },
-      cursor: "ns-resize",
-    },
-    { id: "sw", style: { left: -4, bottom: -4 }, cursor: "nesw-resize" },
-    {
-      id: "w",
-      style: { left: -4, top: "50%", transform: "translateY(-50%)" },
-      cursor: "ew-resize",
-    },
-  ];
+    const shiftZIndex = (id: string, delta: number) => {
+      flushTextDraft();
+      updateItem(id, (cur) => ({ ...cur, zIndex: Math.max(1, cur.zIndex + delta) }));
+    };
 
-  const selectedPos = selectedItem ? getAnchorPosition(dataProxy, selectedItem.from) : null;
-  const sx = dataProxy?.scroll?.x ?? 0;
-  const sy = dataProxy?.scroll?.y ?? 0;
+    const preventDockBlur = (e: React.SyntheticEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" || target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
 
-  return createPortal(
-    <div className="ws-overlay-viewport">
-      <div
-        ref={trackRef}
-        style={{
-          position: "absolute",
-          inset: 0,
-          transform: `translate3d(${-sx}px, ${-sy}px, 0)`,
-          pointerEvents: "none",
-        }}
-      >
-        {overlays.map((item) => {
-          const pos = getAnchorPosition(dataProxy, item.from);
-          const isSelected = selectedId === item.id;
-          const isEditing = editingId === item.id;
+    const handlePointerDown = (
+      e: React.PointerEvent<HTMLElement>,
+      item: SheetOverlayObject,
+      mode: "move" | ResizeHandle,
+    ) => {
+      if (editingId === item.id) return;
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      onSelectId(item.id);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const bodyPos = getBodyPosition(dataProxy, item.from);
+      dragRef.current = {
+        id: item.id,
+        mode,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        originBodyX: bodyPos.x,
+        originBodyY: bodyPos.y,
+        originW: item.widthPx,
+        originH: item.heightPx,
+      };
+      if (mode === "move") {
+        setDraggingId(item.id);
+      }
+      const initialDraft: DraftGeometry = {
+        id: item.id,
+        from: item.from,
+        widthPx: item.widthPx,
+        heightPx: item.heightPx,
+      };
+      draftRef.current = initialDraft;
+      setDraft(initialDraft);
+    };
 
-          return (
-            <div
-              key={item.id}
-              role="group"
-              aria-roledescription={item.kind === "image" ? "Floating image" : "Textbox"}
-              aria-label={
-                item.kind === "image"
-                  ? item.altText || "Floating image"
-                  : `Textbox: ${item.text.slice(0, 40) || "Empty"}`
-              }
-              tabIndex={0}
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectId(item.id);
-              }}
-              onDoubleClick={(e) => {
-                if (item.kind === "textbox") {
-                  e.stopPropagation();
-                  setEditingId(item.id);
-                }
-              }}
-              onPointerDown={(e) => handlePointerDown(e, item, "move")}
-              onPointerMove={(e) => handlePointerMove(e, item)}
-              onPointerUp={handlePointerUp}
-              onKeyDown={(e) => handleKeyDown(e, item)}
-              style={{
-                position: "absolute",
-                left: pos.x,
-                top: pos.y,
-                width: item.widthPx,
-                height: item.heightPx,
-                zIndex: item.zIndex,
-                pointerEvents: "auto",
-                cursor: isEditing ? "text" : "move",
-                outline: isSelected ? "2px solid var(--accent)" : "none",
-                outlineOffset: 1,
-                borderRadius: item.kind === "textbox" ? item.style.borderRadiusPx : 4,
-              }}
-            >
-              {item.kind === "image" ? (
-                <img
-                  src={assetUrls.get(item.assetId) ?? ""}
-                  alt={item.altText || "Floating image"}
-                  draggable={false}
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "contain",
-                    display: "block",
-                    borderRadius: 4,
-                    userSelect: "none",
-                  }}
-                />
-              ) : isEditing ? (
-                <textarea
-                  autoFocus
-                  aria-label="Edit textbox content"
-                  value={item.text}
-                  onChange={(e) =>
-                    updateItem(item.id, (cur) =>
-                      cur.kind === "textbox" ? { ...cur, text: e.target.value } : cur,
-                    )
-                  }
-                  onBlur={() => setEditingId(null)}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    resize: "none",
-                    padding: 6,
-                    background: item.style.bgColor,
-                    border: `${item.style.borderWidth}px solid ${item.style.borderColor}`,
-                    borderRadius: item.style.borderRadiusPx,
-                    color: item.style.textColor,
-                    fontSize: item.style.fontSizePx,
-                    fontWeight: item.style.fontWeight,
-                    textAlign: item.style.textAlign,
-                    outline: "none",
-                  }}
-                />
-              ) : (
+    const handlePointerMove = (e: React.PointerEvent<HTMLElement>, item: SheetOverlayObject) => {
+      const drag = dragRef.current;
+      if (!drag || drag.id !== item.id) return;
+      e.stopPropagation();
+      const dx = e.clientX - drag.startClientX;
+      const dy = e.clientY - drag.startClientY;
+
+      let nextBodyX = drag.originBodyX;
+      let nextBodyY = drag.originBodyY;
+      let nextW = drag.originW;
+      let nextH = drag.originH;
+
+      if (drag.mode === "move") {
+        nextBodyX = Math.max(0, drag.originBodyX + dx);
+        nextBodyY = Math.max(0, drag.originBodyY + dy);
+      } else {
+        if (drag.mode.includes("e")) {
+          nextW = Math.max(MIN_OVERLAY_W, drag.originW + dx);
+        }
+        if (drag.mode.includes("s")) {
+          nextH = Math.max(MIN_OVERLAY_H, drag.originH + dy);
+        }
+        if (drag.mode.includes("w")) {
+          const w = Math.max(
+            MIN_OVERLAY_W,
+            Math.min(drag.originW - dx, drag.originBodyX + drag.originW),
+          );
+          nextBodyX = Math.max(0, drag.originBodyX + (drag.originW - w));
+          nextW = w;
+        }
+        if (drag.mode.includes("n")) {
+          const h = Math.max(
+            MIN_OVERLAY_H,
+            Math.min(drag.originH - dy, drag.originBodyY + drag.originH),
+          );
+          nextBodyY = Math.max(0, drag.originBodyY + (drag.originH - h));
+          nextH = h;
+        }
+      }
+
+      const nextAnchor = xyToAnchor(dataProxy, nextBodyX, nextBodyY);
+      const nextDraft: DraftGeometry = {
+        id: item.id,
+        from: nextAnchor,
+        widthPx: Math.round(nextW),
+        heightPx: Math.round(nextH),
+      };
+      draftRef.current = nextDraft;
+      setDraft(nextDraft);
+    };
+
+    const handlePointerUp = (e: React.PointerEvent<HTMLElement>, item: SheetOverlayObject) => {
+      const drag = dragRef.current;
+      if (!drag || drag.id !== item.id) return;
+      e.stopPropagation();
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      const finalDraft = draftRef.current;
+      dragRef.current = null;
+      draftRef.current = null;
+      setDraggingId(null);
+      setDraft(null);
+
+      if (
+        finalDraft &&
+        finalDraft.id === item.id &&
+        (finalDraft.from.col !== item.from.col ||
+          finalDraft.from.row !== item.from.row ||
+          finalDraft.from.colOffPx !== item.from.colOffPx ||
+          finalDraft.from.rowOffPx !== item.from.rowOffPx ||
+          finalDraft.widthPx !== item.widthPx ||
+          finalDraft.heightPx !== item.heightPx)
+      ) {
+        updateItem(item.id, (cur) => ({
+          ...cur,
+          from: finalDraft.from,
+          widthPx: finalDraft.widthPx,
+          heightPx: finalDraft.heightPx,
+        }));
+      }
+    };
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>, item: SheetOverlayObject) => {
+      if (editingId === item.id) {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          finishEditing(item.id);
+        }
+        return;
+      }
+
+      if (e.target instanceof HTMLElement && e.target.closest("textarea")) {
+        return;
+      }
+
+      const step = e.shiftKey ? 10 : 1;
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        e.stopPropagation();
+        deleteItem(item.id);
+      } else if (e.key === "Escape") {
+        e.stopPropagation();
+        onSelectId(null);
+      } else if (e.key === "Enter" && item.kind === "textbox") {
+        e.preventDefault();
+        e.stopPropagation();
+        beginEditing(item);
+      } else if (
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown"
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const bodyPos = getBodyPosition(dataProxy, item.from);
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        const nextAnchor = xyToAnchor(
+          dataProxy,
+          Math.max(0, bodyPos.x + dx),
+          Math.max(0, bodyPos.y + dy),
+        );
+        updateItem(item.id, (cur) => ({ ...cur, from: nextAnchor }));
+      }
+    };
+
+    const { indexWidth, headerHeight } = getHeaderDimensions(dataProxy);
+
+    return createPortal(
+      <div ref={viewportRef} className="ws-overlay-viewport">
+        <div
+          className="ws-overlay-clip"
+          style={{
+            top: headerHeight,
+            left: indexWidth,
+            right: 0,
+            bottom: 0,
+          }}
+        >
+          <div
+            ref={trackRef}
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+            }}
+          >
+            {overlays.map((item) => {
+              const activeDraft = draft && draft.id === item.id ? draft : null;
+              const renderFrom = activeDraft ? activeDraft.from : item.from;
+              const renderW = activeDraft ? activeDraft.widthPx : item.widthPx;
+              const renderH = activeDraft ? activeDraft.heightPx : item.heightPx;
+              const pos = getBodyPosition(dataProxy, renderFrom);
+              const isSelected = selectedId === item.id;
+              const isEditing = editingId === item.id;
+              const isDragging = draggingId === item.id;
+
+              return (
                 <div
+                  key={item.id}
+                  role="group"
+                  aria-roledescription={item.kind === "image" ? "Floating image" : "Textbox"}
+                  aria-label={
+                    item.kind === "image"
+                      ? item.altText || "Floating image"
+                      : `Textbox: ${item.text.slice(0, 40) || "Empty"}`
+                  }
+                  tabIndex={0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectId(item.id);
+                  }}
+                  onDoubleClick={(e) => {
+                    if (item.kind === "textbox") {
+                      e.stopPropagation();
+                      beginEditing(item);
+                    }
+                  }}
+                  onPointerDown={(e) => handlePointerDown(e, item, "move")}
+                  onPointerMove={(e) => handlePointerMove(e, item)}
+                  onPointerUp={(e) => handlePointerUp(e, item)}
+                  onKeyDown={(e) => handleKeyDown(e, item)}
                   style={{
-                    width: "100%",
-                    height: "100%",
-                    padding: 6,
-                    background: item.style.bgColor,
-                    border: `${item.style.borderWidth}px solid ${item.style.borderColor}`,
-                    borderRadius: item.style.borderRadiusPx,
-                    color: item.style.textColor,
-                    fontSize: item.style.fontSizePx,
-                    fontWeight: item.style.fontWeight,
-                    textAlign: item.style.textAlign,
-                    whiteSpace: "pre-wrap",
-                    overflow: "hidden",
-                    boxSizing: "border-box",
+                    position: "absolute",
+                    left: pos.x,
+                    top: pos.y,
+                    width: renderW,
+                    height: renderH,
+                    zIndex: item.zIndex,
+                    pointerEvents: "auto",
+                    cursor: isEditing ? "text" : isDragging ? "grabbing" : "grab",
+                    outline: isSelected ? "2px solid var(--accent)" : "none",
+                    outlineOffset: 1,
+                    borderRadius: item.kind === "textbox" ? item.style.borderRadiusPx : 4,
                   }}
                 >
-                  {item.text}
+                  {item.kind === "image" ? (
+                    <img
+                      src={assetUrls.get(item.assetId) ?? ""}
+                      alt={item.altText || "Floating image"}
+                      draggable={false}
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "contain",
+                        display: "block",
+                        borderRadius: 4,
+                        userSelect: "none",
+                      }}
+                    />
+                  ) : isEditing ? (
+                    <textarea
+                      autoFocus
+                      aria-label="Edit textbox content"
+                      value={textDraft}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        textDraftRef.current = val;
+                        setTextDraft(val);
+                      }}
+                      onBlur={() => finishEditing(item.id)}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        boxSizing: "border-box",
+                        fontFamily: "inherit",
+                        resize: "none",
+                        padding: 6,
+                        background: item.style.bgColor,
+                        border: `${item.style.borderWidth}px solid ${item.style.borderColor}`,
+                        borderRadius: item.style.borderRadiusPx,
+                        color: item.style.textColor,
+                        fontSize: item.style.fontSizePx,
+                        fontWeight: item.style.fontWeight,
+                        textAlign: item.style.textAlign,
+                        outline: "none",
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: "100%",
+                        height: "100%",
+                        padding: 6,
+                        background: item.style.bgColor,
+                        border: `${item.style.borderWidth}px solid ${item.style.borderColor}`,
+                        borderRadius: item.style.borderRadiusPx,
+                        color: item.style.textColor,
+                        fontSize: item.style.fontSizePx,
+                        fontWeight: item.style.fontWeight,
+                        textAlign: item.style.textAlign,
+                        whiteSpace: "pre-wrap",
+                        overflow: "hidden",
+                        boxSizing: "border-box",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {item.text}
+                    </div>
+                  )}
+
+                  {isSelected &&
+                    !isEditing &&
+                    RESIZE_HANDLES.map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        aria-label={`Resize ${h.id}`}
+                        onPointerDown={(e) => handlePointerDown(e, item, h.id)}
+                        onPointerMove={(e) => handlePointerMove(e, item)}
+                        onPointerUp={(e) => handlePointerUp(e, item)}
+                        style={{
+                          position: "absolute",
+                          width: 10,
+                          height: 10,
+                          padding: 0,
+                          borderRadius: 9999,
+                          border: "1.5px solid var(--accent)",
+                          background: "var(--paper)",
+                          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.25)",
+                          cursor: h.cursor,
+                          ...h.style,
+                        }}
+                      />
+                    ))}
                 </div>
-              )}
+              );
+            })}
+          </div>
+        </div>
 
-              {isSelected &&
-                !isEditing &&
-                handles.map((h) => (
-                  <button
-                    key={h.id}
-                    type="button"
-                    aria-label={`Resize ${h.id}`}
-                    onPointerDown={(e) => handlePointerDown(e, item, h.id)}
-                    onPointerMove={(e) => handlePointerMove(e, item)}
-                    onPointerUp={handlePointerUp}
-                    style={{
-                      position: "absolute",
-                      width: 8,
-                      height: 8,
-                      padding: 0,
-                      borderRadius: 9999,
-                      border: "1px solid var(--accent)",
-                      background: "var(--paper)",
-                      cursor: h.cursor,
-                      ...h.style,
-                    }}
-                  />
-                ))}
-            </div>
-          );
-        })}
-      </div>
+        {/* Floating tactile inspector dock for selected overlay (unclipped inside viewport) */}
+        {selectedItem && (
+          <div
+            ref={dockRef}
+            className="ui-dock"
+            role="toolbar"
+            aria-label="Overlay object actions"
+            style={{
+              position: "absolute",
+              left: 8,
+              top: 8,
+              zIndex: 18,
+              pointerEvents: "auto",
+              gap: 4,
+              padding: "4px 6px",
+            }}
+            onMouseDown={preventDockBlur}
+            onPointerDown={preventDockBlur}
+          >
+            {selectedItem.kind === "textbox" && (
+              <>
+                <button
+                  type="button"
+                  className="ui-btn-icon h-7 w-7"
+                  title="Edit text"
+                  aria-label="Edit text"
+                  onClick={() => beginEditing(selectedItem)}
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <input
+                  type="color"
+                  aria-label="Textbox background color"
+                  title="Background color"
+                  value={selectedItem.style.bgColor}
+                  onChange={(e) =>
+                    updateItem(selectedItem.id, (cur) =>
+                      cur.kind === "textbox"
+                        ? { ...cur, style: { ...cur.style, bgColor: e.target.value } }
+                        : cur,
+                    )
+                  }
+                  className="h-6 w-6 cursor-pointer rounded border border-edge bg-transparent p-0"
+                />
+                <input
+                  type="color"
+                  aria-label="Textbox text color"
+                  title="Text color"
+                  value={selectedItem.style.textColor}
+                  onChange={(e) =>
+                    updateItem(selectedItem.id, (cur) =>
+                      cur.kind === "textbox"
+                        ? { ...cur, style: { ...cur.style, textColor: e.target.value } }
+                        : cur,
+                    )
+                  }
+                  className="h-6 w-6 cursor-pointer rounded border border-edge bg-transparent p-0"
+                />
+                <select
+                  aria-label="Textbox alignment"
+                  value={selectedItem.style.textAlign}
+                  onChange={(e) =>
+                    updateItem(selectedItem.id, (cur) =>
+                      cur.kind === "textbox"
+                        ? {
+                            ...cur,
+                            style: {
+                              ...cur.style,
+                              textAlign: e.target.value as TextboxObject["style"]["textAlign"],
+                            },
+                          }
+                        : cur,
+                    )
+                  }
+                  className="h-6 rounded border border-edge bg-paper px-1 text-xs text-ink"
+                >
+                  <option value="left">Left</option>
+                  <option value="center">Center</option>
+                  <option value="right">Right</option>
+                </select>
+              </>
+            )}
 
-      {/* Floating tactile inspector dock for selected overlay */}
-      {selectedItem && selectedPos && (
-        <div
-          className="ui-dock"
-          role="toolbar"
-          aria-label="Overlay object actions"
-          style={{
-            position: "absolute",
-            left: Math.max(8, selectedPos.x - sx),
-            top: Math.max(8, selectedPos.y - sy - 44),
-            zIndex: 18,
-            pointerEvents: "auto",
-            gap: 4,
-            padding: "4px 6px",
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {selectedItem.kind === "textbox" && (
-            <>
-              <input
-                type="color"
-                aria-label="Textbox background color"
-                title="Background color"
-                value={selectedItem.style.bgColor}
-                onChange={(e) =>
-                  updateItem(selectedItem.id, (cur) =>
-                    cur.kind === "textbox"
-                      ? { ...cur, style: { ...cur.style, bgColor: e.target.value } }
-                      : cur,
-                  )
-                }
-                className="h-6 w-6 cursor-pointer rounded border border-edge bg-transparent p-0"
-              />
-              <input
-                type="color"
-                aria-label="Textbox text color"
-                title="Text color"
-                value={selectedItem.style.textColor}
-                onChange={(e) =>
-                  updateItem(selectedItem.id, (cur) =>
-                    cur.kind === "textbox"
-                      ? { ...cur, style: { ...cur.style, textColor: e.target.value } }
-                      : cur,
-                  )
-                }
-                className="h-6 w-6 cursor-pointer rounded border border-edge bg-transparent p-0"
-              />
-              <select
-                aria-label="Textbox alignment"
-                value={selectedItem.style.textAlign}
-                onChange={(e) =>
-                  updateItem(selectedItem.id, (cur) =>
-                    cur.kind === "textbox"
-                      ? {
-                          ...cur,
-                          style: {
-                            ...cur.style,
-                            textAlign: e.target.value as TextboxObject["style"]["textAlign"],
-                          },
-                        }
-                      : cur,
-                  )
-                }
-                className="h-6 rounded border border-edge bg-paper px-1 text-xs text-ink"
+            {selectedItem.kind === "image" && onConvertImageToCell && (
+              <button
+                type="button"
+                className="ui-btn-icon h-7 w-7"
+                title="Move image into active cell"
+                aria-label="Move image into active cell"
+                onClick={() => onConvertImageToCell(selectedItem)}
               >
-                <option value="left">Left</option>
-                <option value="center">Center</option>
-                <option value="right">Right</option>
-              </select>
-            </>
-          )}
+                <ImageDown className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
 
-          {selectedItem.kind === "image" && onConvertImageToCell && (
             <button
               type="button"
               className="ui-btn-icon h-7 w-7"
-              title="Move image into active cell"
-              aria-label="Move image into active cell"
-              onClick={() => onConvertImageToCell(selectedItem)}
+              title="Bring forward"
+              aria-label="Bring forward"
+              onClick={() => shiftZIndex(selectedItem.id, 1)}
             >
-              <ImageDown className="h-3.5 w-3.5" aria-hidden="true" />
+              <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-          )}
+            <button
+              type="button"
+              className="ui-btn-icon h-7 w-7"
+              title="Send backward"
+              aria-label="Send backward"
+              onClick={() => shiftZIndex(selectedItem.id, -1)}
+            >
+              <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="ui-btn-icon h-7 w-7 text-[var(--danger-ink)]"
+              title="Delete object"
+              aria-label="Delete object"
+              onClick={() => deleteItem(selectedItem.id)}
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>,
+      portalContainer,
+    );
+  },
+);
 
-          <button
-            type="button"
-            className="ui-btn-icon h-7 w-7"
-            title="Bring forward"
-            aria-label="Bring forward"
-            onClick={() => shiftZIndex(selectedItem.id, 1)}
-          >
-            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="ui-btn-icon h-7 w-7"
-            title="Send backward"
-            aria-label="Send backward"
-            onClick={() => shiftZIndex(selectedItem.id, -1)}
-          >
-            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="ui-btn-icon h-7 w-7 text-[var(--danger-ink)]"
-            title="Delete object"
-            aria-label="Delete object"
-            onClick={() => deleteItem(selectedItem.id)}
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-    </div>,
-    portalContainer,
-  );
-};
+SheetOverlayLayer.displayName = "SheetOverlayLayer";

@@ -232,7 +232,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {recoverableSession && onRestoreSession && (
           <section
             aria-label="Recoverable session"
-            className="bg-paper border border-edge rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            className="bg-paper border border-line rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
           >
             <div className="flex items-start sm:items-center gap-3.5 min-w-0">
               <div className="ui-icon-tile h-10 w-10 text-ink">
@@ -307,20 +307,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             type="button"
             onClick={onNewSpreadsheet}
-            className="group ui-card text-left p-6 sm:p-7 hover:bg-surface transition-colors justify-between gap-6"
+            className="group ui-card ui-card-action text-left p-6 sm:p-7 justify-between gap-6"
           >
             <div className="flex items-start justify-between">
               <div className="w-10 h-10 rounded-lg bg-surface border border-edge text-ink flex items-center justify-center group-hover:bg-[var(--accent)] group-hover:text-white group-hover:border-[var(--accent-border)] transition-colors">
                 <Plus className="w-5 h-5" aria-hidden="true" />
               </div>
-              <span className="text-xs font-medium text-muted group-hover:text-ink transition-colors flex items-center gap-1">
+              <span className="text-xs font-medium text-muted group-hover:text-[var(--accent-text)] transition-colors flex items-center gap-1">
                 New Sheet
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                <ArrowRight
+                  className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform"
+                  aria-hidden="true"
+                />
               </span>
             </div>
             <div>
               <h2 className="text-lg font-medium text-ink tracking-tight">New Spreadsheet</h2>
-              <p className="text-sm text-muted mt-1 leading-relaxed">
+              <p className="text-sm text-muted group-hover:text-ink-soft transition-colors mt-1 leading-relaxed">
                 Start from scratch with a clean workbook grid, formulas, images, and textboxes.
               </p>
             </div>
@@ -329,8 +332,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <button
             type="button"
             onClick={onOpenFileClick}
-            className={`group ui-card text-left p-6 sm:p-7 transition-colors justify-between gap-6 ${
-              isDropZoneActive ? "bg-fill" : "hover:bg-surface"
+            className={`group ui-card ui-card-action text-left p-6 sm:p-7 justify-between gap-6 ${
+              isDropZoneActive ? "!bg-fill" : ""
             }`}
           >
             <div className="flex items-start justify-between">
@@ -341,9 +344,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <FolderOpen className="w-5 h-5" aria-hidden="true" />
                 )}
               </div>
-              <span className="text-xs font-medium text-muted group-hover:text-ink transition-colors flex items-center gap-1">
+              <span className="text-xs font-medium text-muted group-hover:text-[var(--accent-text)] transition-colors flex items-center gap-1">
                 Browse or Drop
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                <ArrowRight
+                  className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform"
+                  aria-hidden="true"
+                />
               </span>
             </div>
             <div className="space-y-3">
@@ -356,7 +362,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
               <div>
                 <h2 className="text-lg font-medium text-ink tracking-tight">Open Spreadsheet</h2>
-                <p className="text-sm text-muted mt-1 leading-relaxed">
+                <p className="text-sm text-muted group-hover:text-ink-soft transition-colors mt-1 leading-relaxed">
                   Open local spreadsheet files or drag & drop directly onto this window.
                 </p>
               </div>
@@ -404,20 +410,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   className="group ui-card-link p-4 text-left justify-between gap-3"
                 >
                   <div className="flex items-center justify-between w-full">
-                    <span className="ui-icon-tile text-ink">
+                    <span className="ui-icon-tile text-ink group-hover:bg-fill group-hover:border-edge group-hover:text-ink transition-colors">
                       <IconComponent className="w-3.5 h-3.5" aria-hidden="true" />
                     </span>
                     <span className="ui-badge text-[11px]">{categoryTag}</span>
                   </div>
                   <div>
                     <h3 className="text-sm font-medium text-ink">{tmpl.name}</h3>
-                    <p className="text-xs text-muted mt-1 line-clamp-2 leading-relaxed">
+                    <p className="text-xs text-muted group-hover:text-ink-soft transition-colors mt-1 line-clamp-2 leading-relaxed">
                       {tmpl.description}
                     </p>
                   </div>
-                  <div className="pt-2 border-t border-line flex items-center justify-between text-[11px] text-muted w-full">
+                  <div className="pt-2 border-t border-line flex items-center justify-between text-[11px] text-muted group-hover:text-ink transition-colors w-full">
                     <span className="font-mono">{featureBadge}</span>
-                    <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                    <ArrowRight
+                      className="w-3 h-3 group-hover:translate-x-0.5 transition-transform"
+                      aria-hidden="true"
+                    />
                   </div>
                 </button>
               );

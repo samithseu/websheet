@@ -21,7 +21,7 @@ interface FormulaBarProps {
   selectionStats: SelectionStats | null;
 }
 
-export const FormulaBar: React.FC<FormulaBarProps> = ({
+export const FormulaBar: React.FC<FormulaBarProps> = React.memo(function FormulaBar({
   activeCellCoord,
   activeCellText,
   onCommitCellText,
@@ -30,29 +30,37 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
   onJumpToCoord,
   onFocusGrid,
   selectionStats,
-}) => {
-  const [inputText, setInputText] = useState(activeCellText);
-  const [coordDraft, setCoordDraft] = useState(activeCellCoord || "A1");
-  const [prevCoord, setPrevCoord] = useState(activeCellCoord);
-  const [prevText, setPrevText] = useState(activeCellText);
+}) {
+  const [textDraft, setTextDraft] = useState<{
+    coord: string;
+    baseText: string;
+    value: string;
+  } | null>(null);
+  const [coordDraftState, setCoordDraftState] = useState<{
+    coord: string;
+    value: string;
+  } | null>(null);
 
-  if (activeCellCoord !== prevCoord || activeCellText !== prevText) {
-    setPrevCoord(activeCellCoord);
-    setPrevText(activeCellText);
-    setInputText(activeCellText);
-    setCoordDraft(activeCellCoord || "A1");
-  }
+  const inputText =
+    textDraft && textDraft.coord === activeCellCoord && textDraft.baseText === activeCellText
+      ? textDraft.value
+      : activeCellText;
+
+  const coordDraft =
+    coordDraftState && coordDraftState.coord === activeCellCoord
+      ? coordDraftState.value
+      : activeCellCoord || "A1";
 
   const handleFormulaKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
       const closed = autoCloseParentheses(inputText);
-      setInputText(closed);
+      setTextDraft(null);
       onCommitCellText(closed);
       onFocusGrid?.();
     } else if (e.key === "Escape") {
       e.preventDefault();
-      setInputText(activeCellText);
+      setTextDraft(null);
       onFocusGrid?.();
     }
   };
@@ -62,17 +70,18 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
       const textToCommit = inputText.startsWith("=") ? autoCloseParentheses(inputText) : inputText;
       onCommitCellText(textToCommit);
     }
+    setTextDraft(null);
   };
 
   const handleCoordKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      const ok = onJumpToCoord?.(coordDraft);
-      if (!ok) setCoordDraft(activeCellCoord || "A1");
+      onJumpToCoord?.(coordDraft);
+      setCoordDraftState(null);
       onFocusGrid?.();
     } else if (e.key === "Escape") {
       e.preventDefault();
-      setCoordDraft(activeCellCoord || "A1");
+      setCoordDraftState(null);
       onFocusGrid?.();
     }
   };
@@ -97,9 +106,9 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
           id="ws-cell-coord-input"
           type="text"
           value={coordDraft}
-          onChange={(e) => setCoordDraft(e.target.value)}
+          onChange={(e) => setCoordDraftState({ coord: activeCellCoord, value: e.target.value })}
           onKeyDown={handleCoordKeyDown}
-          onBlur={() => setCoordDraft(activeCellCoord || "A1")}
+          onBlur={() => setCoordDraftState(null)}
           aria-label="Active cell coordinate. Type a cell reference and press Enter to jump."
           className="h-6.5 w-16 sm:w-20 px-2 bg-surface border border-edge rounded-md font-mono font-medium text-ink text-center text-xs tracking-tight tabular-nums focus-visible:border-ink"
         />
@@ -125,13 +134,13 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
           value={inputText}
           onChange={(e) => {
             const val = e.target.value;
-            setInputText(val);
+            setTextDraft({ coord: activeCellCoord, baseText: activeCellText, value: val });
             onTextChange?.(val);
           }}
           onKeyDown={handleFormulaKeyDown}
           onBlur={handleFormulaBlur}
           placeholder="Enter text, number, or formula starting with '='"
-          className="flex-1 h-6.5 px-2.5 text-xs font-mono text-ink bg-paper border border-edge rounded-md placeholder:text-muted placeholder:font-sans min-w-0"
+          className="flex-1 h-6.5 px-2.5 text-xs font-mono text-ink bg-paper border border-edge rounded-md placeholder:text-muted placeholder:font-sans min-w-0 focus-visible:border-ink"
         />
       </div>
 
@@ -182,4 +191,4 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
       )}
     </div>
   );
-};
+});

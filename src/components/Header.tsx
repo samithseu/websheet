@@ -71,7 +71,7 @@ interface HeaderProps {
 
 const MENUBAR_MENU_IDS = new Set(["menu-file", "menu-edit", "menu-insert", "menu-templates"]);
 
-export const Header: React.FC<HeaderProps> = ({
+export const Header: React.FC<HeaderProps> = React.memo(function Header({
   filename,
   onFilenameChange,
   onNavigateHome,
@@ -98,7 +98,7 @@ export const Header: React.FC<HeaderProps> = ({
   onFocusGrid,
   deferredInstallPrompt: propDeferredInstallPrompt,
   onInstallClick: propOnInstallClick,
-}) => {
+}) {
   const [isEditingName, setIsEditingName] = useState(false);
   const [tempName, setTempName] = useState(filename);
   const [localDeferredInstallPrompt, setLocalDeferredInstallPrompt] =
@@ -365,7 +365,7 @@ export const Header: React.FC<HeaderProps> = ({
               >
                 <span className="truncate max-w-[130px] sm:max-w-[220px]">{filename}</span>
                 <Edit2
-                  className="w-3 h-3 text-muted opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="w-3 h-3 text-muted opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
                   aria-hidden="true"
                 />
               </button>
@@ -959,4 +959,4 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
     </header>
   );
-};
+});
