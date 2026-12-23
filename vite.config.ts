@@ -132,7 +132,7 @@ export default defineConfig({
   },
   fmt: {},
   lint: {
-    plugins: ["react", "typescript", "oxc"],
+    plugins: ["react", "typescript", "oxc", "jsx-a11y"],
     rules: {
       "react/rules-of-hooks": "error",
       "react/only-export-components": [

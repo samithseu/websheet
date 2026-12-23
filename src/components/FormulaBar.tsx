@@ -16,6 +16,8 @@ interface FormulaBarProps {
   onCommitCellText: (text: string) => void;
   onTextChange?: (text: string) => void;
   onOpenFormulaGuide: () => void;
+  onJumpToCoord?: (coord: string) => boolean;
+  onFocusGrid?: () => void;
   selectionStats: SelectionStats | null;
 }
 
@@ -25,33 +27,53 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
   onCommitCellText,
   onTextChange,
   onOpenFormulaGuide,
+  onJumpToCoord,
+  onFocusGrid,
   selectionStats,
 }) => {
   const [inputText, setInputText] = useState(activeCellText);
+  const [coordDraft, setCoordDraft] = useState(activeCellCoord || "A1");
   const [prevCoord, setPrevCoord] = useState(activeCellCoord);
   const [prevText, setPrevText] = useState(activeCellText);
 
-  // Synchronize when the active cell changes
   if (activeCellCoord !== prevCoord || activeCellText !== prevText) {
     setPrevCoord(activeCellCoord);
     setPrevText(activeCellText);
     setInputText(activeCellText);
+    setCoordDraft(activeCellCoord || "A1");
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleFormulaKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
+      e.preventDefault();
       const closed = autoCloseParentheses(inputText);
       setInputText(closed);
       onCommitCellText(closed);
+      onFocusGrid?.();
     } else if (e.key === "Escape") {
+      e.preventDefault();
       setInputText(activeCellText);
+      onFocusGrid?.();
     }
   };
 
-  const handleBlur = () => {
+  const handleFormulaBlur = () => {
     if (inputText !== activeCellText) {
       const textToCommit = inputText.startsWith("=") ? autoCloseParentheses(inputText) : inputText;
       onCommitCellText(textToCommit);
+    }
+  };
+
+  const handleCoordKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const ok = onJumpToCoord?.(coordDraft);
+      if (!ok) setCoordDraft(activeCellCoord || "A1");
+      onFocusGrid?.();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setCoordDraft(activeCellCoord || "A1");
+      onFocusGrid?.();
     }
   };
 
@@ -61,31 +83,44 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
   };
 
   return (
-    <div className="no-print h-9 px-3 bg-white/95 backdrop-blur-xs border-b border-zinc-200/80 flex items-center justify-between gap-3 shrink-0 select-none text-xs">
-      {/* Left: Coordinate + fx + Formula Input */}
+    <div
+      role="region"
+      aria-label="Formula bar"
+      className="no-print h-9 px-3 bg-paper border-b border-line flex items-center justify-between gap-2 sm:gap-3 shrink-0 text-xs"
+    >
+      {/* Left: Coordinate Jump + fx + Formula Input */}
       <div className="flex items-center gap-1.5 flex-1 max-w-4xl min-w-0">
-        {/* Cell Coordinate Badge */}
-        <div
-          className="h-6.5 px-2.5 bg-zinc-100/90 border border-zinc-200 rounded-lg font-mono font-semibold text-zinc-800 flex items-center justify-center min-w-13 text-center text-xs tracking-tight tabular-nums shadow-2xs"
-          title="Active cell reference"
-        >
-          {activeCellCoord || "A1"}
-        </div>
+        <label htmlFor="ws-cell-coord-input" className="sr-only">
+          Active cell coordinate
+        </label>
+        <input
+          id="ws-cell-coord-input"
+          type="text"
+          value={coordDraft}
+          onChange={(e) => setCoordDraft(e.target.value)}
+          onKeyDown={handleCoordKeyDown}
+          onBlur={() => setCoordDraft(activeCellCoord || "A1")}
+          aria-label="Active cell coordinate. Type a cell reference and press Enter to jump."
+          className="h-6.5 w-16 sm:w-20 px-2 bg-surface border border-edge rounded-md font-mono font-medium text-ink text-center text-xs tracking-tight tabular-nums focus-visible:border-ink"
+        />
 
-        {/* fx button with tactile micro-interaction */}
         <button
           type="button"
           onClick={onOpenFormulaGuide}
-          className="h-6.5 px-2 rounded-lg text-blue-700 bg-blue-50 hover:bg-blue-100/80 active:scale-[0.98] border border-blue-200/60 font-mono text-xs font-semibold flex items-center justify-center transition-all shadow-2xs cursor-pointer"
-          title="Insert formula or open reference guide"
+          className="ui-btn-secondary ui-btn-sm min-h-6.5 h-6.5 px-2 font-mono text-xs text-[var(--accent)]"
+          title="Insert formula or open formula guide"
+          aria-label="Open formula guide"
         >
           fx
         </button>
 
-        <div className="h-4 w-px bg-zinc-200 mx-0.5" />
+        <div className="h-4 w-px bg-line mx-0.5" aria-hidden="true" />
 
-        {/* Formula Input */}
+        <label htmlFor="ws-formula-input" className="sr-only">
+          Cell value or formula
+        </label>
         <input
+          id="ws-formula-input"
           type="text"
           value={inputText}
           onChange={(e) => {
@@ -93,52 +128,53 @@ export const FormulaBar: React.FC<FormulaBarProps> = ({
             setInputText(val);
             onTextChange?.(val);
           }}
-          onKeyDown={handleKeyDown}
-          onBlur={handleBlur}
+          onKeyDown={handleFormulaKeyDown}
+          onBlur={handleFormulaBlur}
           placeholder="Enter text, number, or formula starting with '='"
-          className="flex-1 h-6.5 px-2.5 text-xs font-mono text-zinc-900 bg-white border border-zinc-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-500 transition-all placeholder:text-zinc-400 placeholder:font-sans shadow-2xs"
+          className="flex-1 h-6.5 px-2.5 text-xs font-mono text-ink bg-paper border border-edge rounded-md placeholder:text-muted placeholder:font-sans min-w-0"
         />
       </div>
 
-      {/* Right: Selection Quick Statistics Chips with Tabular Figures */}
+      {/* Right: Selection Quick Statistics (accessible across viewports) */}
       {selectionStats && selectionStats.count > 1 && (
-        <div className="hidden lg:flex items-center gap-2.5 text-[11px] text-zinc-500 bg-zinc-50 border border-zinc-200/80 px-2.5 py-1 rounded-full shadow-2xs shrink-0 font-medium">
+        <div
+          aria-live="polite"
+          className="flex items-center gap-2 text-[11px] text-muted bg-surface border border-line px-2.5 py-0.5 rounded-full shrink-0 font-mono tabular-nums"
+        >
           <span>
-            Count:{" "}
-            <strong className="font-semibold text-zinc-800 font-mono tabular-nums">
-              {selectionStats.count}
-            </strong>
+            <span className="sr-only">Selected cells: </span>
+            Cnt <strong className="text-ink font-medium">{selectionStats.count}</strong>
           </span>
 
           {selectionStats.numericCount > 0 && (
             <>
-              <div className="h-3 w-px bg-zinc-200" />
-              <span>
-                Sum:{" "}
-                <strong className="font-semibold text-zinc-950 font-mono tabular-nums">
-                  {formatNumber(selectionStats.sum)}
-                </strong>
+              <span className="hidden md:inline text-line" aria-hidden="true">
+                |
               </span>
-              <div className="h-3 w-px bg-zinc-200" />
-              <span>
-                Avg:{" "}
-                <strong className="font-semibold text-zinc-800 font-mono tabular-nums">
-                  {formatNumber(selectionStats.avg)}
-                </strong>
+              <span className="hidden sm:inline">
+                Sum{" "}
+                <strong className="text-ink font-medium">{formatNumber(selectionStats.sum)}</strong>
               </span>
-              <div className="h-3 w-px bg-zinc-200" />
-              <span>
-                Min:{" "}
-                <strong className="font-semibold text-zinc-800 font-mono tabular-nums">
-                  {formatNumber(selectionStats.min)}
-                </strong>
+              <span className="hidden lg:inline text-line" aria-hidden="true">
+                |
               </span>
-              <div className="h-3 w-px bg-zinc-200" />
-              <span>
-                Max:{" "}
-                <strong className="font-semibold text-zinc-800 font-mono tabular-nums">
-                  {formatNumber(selectionStats.max)}
-                </strong>
+              <span className="hidden lg:inline">
+                Avg{" "}
+                <strong className="text-ink font-medium">{formatNumber(selectionStats.avg)}</strong>
+              </span>
+              <span className="hidden xl:inline text-line" aria-hidden="true">
+                |
+              </span>
+              <span className="hidden xl:inline">
+                Min{" "}
+                <strong className="text-ink font-medium">{formatNumber(selectionStats.min)}</strong>
+              </span>
+              <span className="hidden xl:inline text-line" aria-hidden="true">
+                |
+              </span>
+              <span className="hidden xl:inline">
+                Max{" "}
+                <strong className="text-ink font-medium">{formatNumber(selectionStats.max)}</strong>
               </span>
             </>
           )}

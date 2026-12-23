@@ -55,8 +55,8 @@ export const WebSheetLogo: React.FC<WebSheetLogoProps> = ({
         x="2"
         y="2"
         rx="4"
-        fill="#2563eb"
-        className="fill-blue-600 transition-colors group-hover:fill-blue-700"
+        fill="var(--accent)"
+        className="transition-colors"
       />
       <rect width="7" height="4" x="5" y="6" rx="1" fill="#ffffff" />
       <rect width="7" height="4" x="13" y="6" rx="1" fill="#ffffff" fillOpacity="0.8" />

@@ -21,10 +21,24 @@ import {
   Edit2,
   X,
   ArrowDownToLine,
+  Image as ImageIcon,
+  Square,
+  RotateCcw,
+  Sun,
+  Moon,
+  Monitor,
+  Plus,
 } from "lucide-react";
 import { SAMPLE_TEMPLATES } from "../utils/sampleData";
+import { REPO_URL } from "../utils/version";
+import type { ThemePreference } from "../utils/theme";
 import { GithubIcon } from "./icons/GithubIcon";
 import { WebSheetLogo } from "./icons/WebSheetLogo";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
 
 interface HeaderProps {
   filename: string;
@@ -43,7 +57,15 @@ interface HeaderProps {
   onOpenPrivacyModal: () => void;
   onOpenShortcutsModal: () => void;
   onRequestLoadTemplate: (templateId: string) => void;
-  deferredInstallPrompt?: any;
+  closedSheetCount?: number;
+  onRestoreClosedSheet?: () => void;
+  onInsertImageInCell?: () => void;
+  onInsertImageOverCell?: () => void;
+  onInsertTextbox?: () => void;
+  themePreference?: ThemePreference;
+  onThemeChange?: (pref: ThemePreference) => void;
+  onFocusGrid?: () => void;
+  deferredInstallPrompt?: BeforeInstallPromptEvent | null;
   onInstallClick?: () => void;
 }
 
@@ -64,36 +86,50 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenPrivacyModal,
   onOpenShortcutsModal,
   onRequestLoadTemplate,
+  closedSheetCount = 0,
+  onRestoreClosedSheet,
+  onInsertImageInCell,
+  onInsertImageOverCell,
+  onInsertTextbox,
+  themePreference = "system",
+  onThemeChange,
+  onFocusGrid,
   deferredInstallPrompt: propDeferredInstallPrompt,
   onInstallClick: propOnInstallClick,
 }) => {
   const [isEditingName, setIsEditingName] = useState(false);
   const [tempName, setTempName] = useState(filename);
-  const [localDeferredInstallPrompt, setLocalDeferredInstallPrompt] = useState<any>(null);
+  const [localDeferredInstallPrompt, setLocalDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const deferredInstallPrompt =
     propDeferredInstallPrompt !== undefined
       ? propDeferredInstallPrompt
       : localDeferredInstallPrompt;
 
-  // Trigger button refs for native Popover positioning
   const fileBtnRef = useRef<HTMLButtonElement>(null);
   const editBtnRef = useRef<HTMLButtonElement>(null);
+  const insertBtnRef = useRef<HTMLButtonElement>(null);
   const templatesBtnRef = useRef<HTMLButtonElement>(null);
   const exportBtnRef = useRef<HTMLButtonElement>(null);
 
-  // Listen for Chromium beforeinstallprompt event if not provided via props
+  const triggerMap: Record<string, React.RefObject<HTMLButtonElement | null>> = {
+    "menu-file": fileBtnRef,
+    "menu-edit": editBtnRef,
+    "menu-insert": insertBtnRef,
+    "menu-templates": templatesBtnRef,
+    "menu-export": exportBtnRef,
+  };
+
   useEffect(() => {
     if (propDeferredInstallPrompt !== undefined) return;
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
-      setLocalDeferredInstallPrompt(e);
+      setLocalDeferredInstallPrompt(e as BeforeInstallPromptEvent);
     };
-
     window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
-    return () => {
-      window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
-    };
+    return () => window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
   }, [propDeferredInstallPrompt]);
 
   const handleInstallClick = async () => {
@@ -102,7 +138,7 @@ export const Header: React.FC<HeaderProps> = ({
       return;
     }
     if (!deferredInstallPrompt) return;
-    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.prompt();
     const { outcome } = await deferredInstallPrompt.userChoice;
     if (outcome === "accepted") {
       setLocalDeferredInstallPrompt(null);
@@ -129,41 +165,121 @@ export const Header: React.FC<HeaderProps> = ({
     popoverEl.style.left = `${calculatedLeft}px`;
   };
 
-  const closePopover = (e: React.MouseEvent) => {
-    const popoverEl = e.currentTarget.closest("[popover]") as HTMLElement;
-    if (popoverEl && typeof (popoverEl as any).hidePopover === "function") {
-      (popoverEl as any).hidePopover();
+  // Reposition open popover on viewport resize
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onResize = () => {
+      const pop = document.getElementById(openMenuId);
+      const trigger = triggerMap[openMenuId]?.current ?? null;
+      if (pop && trigger) positionPopover(pop, trigger);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  });
+
+  // Synchronously restore focus to originating [popovertarget] trigger before running menu action
+  const closePopover = (e: React.MouseEvent<HTMLElement>) => {
+    const popoverEl = e.currentTarget.closest("[popover]") as
+      | (HTMLElement & { hidePopover?: () => void })
+      | null;
+    const id = popoverEl?.id;
+    const trigger = id ? triggerMap[id]?.current : null;
+    if (popoverEl && typeof popoverEl.hidePopover === "function") {
+      popoverEl.hidePopover();
+    }
+    trigger?.focus();
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+    );
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(currentIdx + 1) % items.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(currentIdx - 1 + items.length) % items.length].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    } else if (e.key === "Escape") {
+      const id = e.currentTarget.id;
+      const trigger = triggerMap[id]?.current;
+      trigger?.focus();
     }
   };
 
+  const handlePopoverToggle = (menuId: string, e: React.ToggleEvent<HTMLDivElement>) => {
+    if (e.newState === "open") {
+      setOpenMenuId(menuId);
+      positionPopover(e.currentTarget, triggerMap[menuId]?.current ?? null);
+    } else if (openMenuId === menuId) {
+      setOpenMenuId(null);
+    }
+  };
+
+  const cycleTheme = () => {
+    if (!onThemeChange) return;
+    const order: ThemePreference[] = ["system", "light", "dark"];
+    const next = order[(order.indexOf(themePreference) + 1) % order.length];
+    onThemeChange(next);
+  };
+
+  const themeLabel =
+    themePreference === "dark"
+      ? "Theme: Dark (click to switch)"
+      : themePreference === "light"
+        ? "Theme: Light (click to switch)"
+        : "Theme: System (click to switch)";
+
   return (
-    <header className="no-print bg-white/95 backdrop-blur-md border-b border-zinc-200/80 select-none shrink-0 z-30">
+    <header className="no-print bg-paper border-b border-line shrink-0 z-30">
+      <a
+        href="#spreadsheet-grid"
+        className="skip-link"
+        onClick={(e) => {
+          if (onFocusGrid) {
+            e.preventDefault();
+            onFocusGrid();
+          }
+        }}
+      >
+        Skip to spreadsheet grid
+      </a>
+
       {/* Top Application Bar */}
-      <div className="h-12 px-3 sm:px-4 flex items-center justify-between gap-3 border-b border-zinc-100">
+      <div className="h-12 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3 border-b border-line">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          {/* Brand Icon & Name with Home Navigation */}
           <button
             type="button"
             onClick={onNavigateHome}
-            className="group flex items-center gap-2 cursor-pointer transition-all active:scale-95"
+            className="group flex items-center gap-2 rounded-lg transition-colors focus-visible:outline-none"
             title="Return to Home Screen"
+            aria-label="Return to Home Screen"
           >
-            <WebSheetLogo
-              size={30}
-              className="shrink-0 transition-transform group-hover:scale-105"
-            />
-            <span className="font-semibold text-sm tracking-tight text-zinc-950 hidden sm:inline">
-              Web<span className="text-zinc-500 font-normal">Sheet</span>
+            <WebSheetLogo size={28} className="shrink-0" />
+            <span className="font-medium text-sm tracking-tight text-ink hidden sm:inline">
+              Web<span className="text-muted font-normal">Sheet</span>
             </span>
           </button>
 
-          <div className="h-4 w-px bg-zinc-200 hidden sm:block" />
+          <div className="h-4 w-px bg-line hidden sm:block" aria-hidden="true" />
 
-          {/* Inline Filename Editing Pill */}
+          {/* Inline Filename Editing */}
           <div className="flex items-center">
             {isEditingName ? (
               <div className="flex items-center gap-1">
+                <label htmlFor="ws-filename-input" className="sr-only">
+                  Document filename
+                </label>
                 <input
+                  id="ws-filename-input"
                   type="text"
                   value={tempName}
                   onChange={(e) => setTempName(e.target.value)}
@@ -176,15 +292,16 @@ export const Header: React.FC<HeaderProps> = ({
                     }
                   }}
                   autoFocus
-                  className="px-2.5 py-1 text-xs font-mono font-medium text-zinc-900 bg-white border border-zinc-300 rounded-lg shadow-2xs focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-500 w-36 sm:w-56 transition-all"
+                  className="ui-input h-8 min-h-8 py-1 font-mono text-xs w-36 sm:w-56"
                 />
                 <button
                   type="button"
                   onClick={handleNameSubmit}
-                  className="size-7 text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg flex items-center justify-center transition-all active:scale-[0.98] cursor-pointer"
+                  className="ui-btn-icon touch-target h-8 w-8"
                   title="Save name"
+                  aria-label="Save filename"
                 >
-                  <Check className="w-3.5 h-3.5" />
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -192,10 +309,11 @@ export const Header: React.FC<HeaderProps> = ({
                     setTempName(filename);
                     setIsEditingName(false);
                   }}
-                  className="size-7 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-lg flex items-center justify-center transition-all active:scale-[0.98] cursor-pointer"
-                  title="Cancel"
+                  className="ui-btn-icon touch-target h-8 w-8 text-muted hover:text-ink"
+                  title="Cancel rename"
+                  aria-label="Cancel rename"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               </div>
             ) : (
@@ -205,89 +323,112 @@ export const Header: React.FC<HeaderProps> = ({
                   setTempName(filename);
                   setIsEditingName(true);
                 }}
-                className="group flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-medium text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100 border border-transparent hover:border-zinc-200/60 transition-all active:scale-[0.98] cursor-pointer"
+                className="group flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono font-medium text-ink-soft hover:text-ink hover:bg-fill border border-transparent hover:border-line transition-colors"
                 title="Click to rename document"
+                aria-label={`Rename document ${filename}`}
               >
                 <span className="truncate max-w-[130px] sm:max-w-[220px]">{filename}</span>
-                <Edit2 className="w-3 h-3 text-zinc-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+                <Edit2
+                  className="w-3 h-3 text-muted opacity-0 group-hover:opacity-100 transition-opacity"
+                  aria-hidden="true"
+                />
               </button>
             )}
           </div>
         </div>
 
         {/* Right Action Controls */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Chromium PWA Install Button */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {deferredInstallPrompt && (
             <button
               type="button"
-              onClick={handleInstallClick}
-              className="flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-200/90 rounded-lg transition-all active:scale-[0.98] cursor-pointer shadow-2xs"
-              title="Install WebSheet to your device"
+              onClick={() => void handleInstallClick()}
+              className="ui-btn-secondary ui-btn-sm touch-target gap-1.5"
+              title="Install WebSheet"
+              aria-label="Install WebSheet app"
             >
-              <ArrowDownToLine className="w-3.5 h-3.5 text-zinc-600" />
+              <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
               <span className="hidden md:inline">Install</span>
             </button>
           )}
 
-          {/* Client-Side Privacy Pill */}
           <button
             type="button"
             onClick={onOpenPrivacyModal}
-            className="hidden lg:flex items-center gap-1.5 h-8 px-3 rounded-full bg-zinc-100 text-zinc-600 hover:text-zinc-950 border border-zinc-200/80 text-xs font-medium hover:bg-zinc-200/70 transition-all active:scale-[0.98] cursor-pointer shadow-2xs"
+            className="hidden lg:inline-flex items-center gap-1.5 ui-badge hover:bg-fill transition-colors py-1 px-2.5"
             title="100% Client-Side Private. Click to view privacy guarantee."
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-zinc-800" />
+            <ShieldCheck className="w-3.5 h-3.5 text-ink" aria-hidden="true" />
             <span>Client-Side Private</span>
           </button>
 
-          {/* Open Button */}
           <button
             type="button"
             onClick={onOpenFileClick}
-            className="flex items-center gap-1.5 h-8 px-2.5 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 hover:bg-zinc-50 hover:text-zinc-950 rounded-lg shadow-2xs transition-all active:scale-[0.98] cursor-pointer"
+            className="ui-btn-secondary ui-btn-sm touch-target gap-1.5"
+            aria-label="Open spreadsheet file"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-zinc-500" />
+            <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Open</span>
           </button>
 
-          {/* High-Contrast Favicon Blue Split Save Button */}
-          <div className="inline-flex rounded-lg shadow-xs border border-blue-700 overflow-hidden">
+          {/* Split Save Button */}
+          <div className="inline-flex items-center">
             <button
               type="button"
               onClick={() => onExport("xlsx")}
-              className="flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.98] border-r border-blue-700 transition-all cursor-pointer"
+              className="ui-btn-primary ui-btn-sm rounded-r-none border-r-0 gap-1.5"
             >
-              <Download className="w-3.5 h-3.5 text-white" />
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Save (.xlsx)</span>
             </button>
             <button
               type="button"
               ref={exportBtnRef}
               popoverTarget="menu-export"
-              className="h-8 px-2 text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.98] transition-all flex items-center justify-center cursor-pointer"
+              aria-haspopup="menu"
+              aria-expanded={openMenuId === "menu-export"}
+              aria-label="More export options"
+              className="ui-btn-primary ui-btn-sm rounded-l-none px-2 border-l border-white/25"
               title="More export options"
             >
-              <ChevronDown className="w-3.5 h-3.5 text-white" />
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
 
-          {/* Shortcuts & Help Button */}
+          {onThemeChange && (
+            <button
+              type="button"
+              onClick={cycleTheme}
+              className="ui-btn-icon touch-target"
+              title={themeLabel}
+              aria-label={themeLabel}
+            >
+              {themePreference === "dark" ? (
+                <Moon className="w-4 h-4 theme-turn" aria-hidden="true" />
+              ) : themePreference === "light" ? (
+                <Sun className="w-4 h-4 theme-turn" aria-hidden="true" />
+              ) : (
+                <Monitor className="w-4 h-4 theme-turn" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenShortcutsModal}
-            className="size-8 text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center"
+            className="ui-btn-icon touch-target text-muted hover:text-ink"
             title="Keyboard Shortcuts & Help"
+            aria-label="Keyboard shortcuts and help"
           >
-            <HelpCircle className="w-4 h-4" />
+            <HelpCircle className="w-4 h-4" aria-hidden="true" />
           </button>
 
-          {/* GitHub Repository Link */}
           <a
-            href="https://github.com/samithseu/websheet"
+            href={REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="size-8 text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 rounded-lg transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center"
+            className="ui-btn-icon touch-target text-muted hover:text-ink"
             title="View source on GitHub"
             aria-label="GitHub repository"
           >
@@ -296,180 +437,203 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Secondary Menu Bar: File, Edit, Templates, Formulas, Privacy */}
-      <div className="h-8 px-3 flex items-center gap-0.5 text-xs text-zinc-600 bg-zinc-50/50 border-b border-zinc-100">
-        {/* File Menu Trigger */}
-        <button
-          type="button"
-          ref={fileBtnRef}
-          popoverTarget="menu-file"
-          className="h-6.5 px-2.5 rounded-lg font-medium hover:bg-zinc-200/60 hover:text-zinc-950 transition-all active:scale-[0.98] cursor-pointer"
-        >
-          File
-        </button>
+      {/* Secondary Menu Bar */}
+      <nav
+        aria-label="Spreadsheet menu bar"
+        className="h-8 px-3 flex items-center gap-0.5 text-xs text-ink-soft bg-surface overflow-x-auto"
+      >
+        <div role="menubar" aria-label="Editor menus" className="flex items-center gap-0.5">
+          <button
+            type="button"
+            role="menuitem"
+            ref={fileBtnRef}
+            popoverTarget="menu-file"
+            aria-haspopup="menu"
+            aria-expanded={openMenuId === "menu-file"}
+            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors whitespace-nowrap"
+          >
+            File
+          </button>
 
-        {/* Edit Menu Trigger */}
-        <button
-          type="button"
-          ref={editBtnRef}
-          popoverTarget="menu-edit"
-          className="h-6.5 px-2.5 rounded-lg font-medium hover:bg-zinc-200/60 hover:text-zinc-950 transition-all active:scale-[0.98] cursor-pointer"
-        >
-          Edit
-        </button>
+          <button
+            type="button"
+            role="menuitem"
+            ref={editBtnRef}
+            popoverTarget="menu-edit"
+            aria-haspopup="menu"
+            aria-expanded={openMenuId === "menu-edit"}
+            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors whitespace-nowrap"
+          >
+            Edit
+          </button>
 
-        {/* Templates Menu Trigger */}
-        <button
-          type="button"
-          ref={templatesBtnRef}
-          popoverTarget="menu-templates"
-          className="h-6.5 px-2.5 rounded-lg font-medium hover:bg-zinc-200/60 hover:text-zinc-950 transition-all active:scale-[0.98] flex items-center gap-1 cursor-pointer"
-        >
-          <Sparkles className="w-3 h-3 text-zinc-500" />
-          <span>Templates</span>
-        </button>
+          <button
+            type="button"
+            role="menuitem"
+            ref={insertBtnRef}
+            popoverTarget="menu-insert"
+            aria-haspopup="menu"
+            aria-expanded={openMenuId === "menu-insert"}
+            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap"
+          >
+            <Plus className="w-3 h-3" aria-hidden="true" />
+            <span>Insert</span>
+          </button>
 
-        <div className="h-3.5 w-px bg-zinc-200 mx-1" />
+          <button
+            type="button"
+            role="menuitem"
+            ref={templatesBtnRef}
+            popoverTarget="menu-templates"
+            aria-haspopup="menu"
+            aria-expanded={openMenuId === "menu-templates"}
+            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap"
+          >
+            <Sparkles className="w-3 h-3" aria-hidden="true" />
+            <span>Templates</span>
+          </button>
 
-        {/* Formulas Guide Trigger */}
-        <button
-          type="button"
-          onClick={onOpenFormulaGuide}
-          className="h-6.5 px-2.5 rounded-lg font-medium hover:bg-zinc-200/60 hover:text-zinc-950 transition-all active:scale-[0.98] flex items-center gap-1 cursor-pointer"
-        >
-          <span className="font-semibold text-blue-600 font-mono text-[11px]">fx</span>
-          <span>Formulas</span>
-        </button>
+          <div className="h-3.5 w-px bg-line mx-1" role="separator" aria-orientation="vertical" />
 
-        {/* Privacy Dialog Trigger */}
-        <button
-          type="button"
-          onClick={onOpenPrivacyModal}
-          className="h-6.5 px-2.5 rounded-lg font-medium hover:bg-zinc-200/60 hover:text-zinc-950 transition-all active:scale-[0.98] flex items-center gap-1 cursor-pointer"
-        >
-          <ShieldCheck className="w-3 h-3 text-zinc-500" />
-          <span>Privacy</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onOpenFormulaGuide}
+            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap"
+          >
+            <span className="font-semibold text-[var(--accent)] font-mono text-[11px]">fx</span>
+            <span>Formulas</span>
+          </button>
 
-      {/* Native HTML Popovers with Chánh Đại Floating Glass Surfaces */}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onOpenPrivacyModal}
+            className="h-6.5 px-2.5 rounded-md font-medium hover:bg-fill hover:text-ink transition-colors flex items-center gap-1 whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+            <span>Privacy</span>
+          </button>
+        </div>
+      </nav>
 
       {/* 1. File Menu Popover */}
       <div
         id="menu-file"
         popover="auto"
-        onToggle={(e: any) => {
-          if (e.newState === "open") {
-            positionPopover(e.currentTarget, fileBtnRef.current);
-          }
-        }}
-        className="w-56 bg-white/95 backdrop-blur-md rounded-xl shadow-xl border border-zinc-200/90 p-1 text-xs z-50"
+        role="menu"
+        aria-label="File menu"
+        onToggle={(e) => handlePopoverToggle("menu-file", e)}
+        onKeyDown={handleMenuKeyDown}
+        className="ui-panel w-60 p-1 text-xs z-50"
       >
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onNavigateHome();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
         >
-          <Home className="w-3.5 h-3.5 text-zinc-500" />
+          <Home className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Home Screen</span>
         </button>
-        <div className="my-1 border-t border-zinc-100" />
+        <div role="separator" className="my-1 border-t border-line" />
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onRequestNewSpreadsheet();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
         >
-          <FilePlus className="w-3.5 h-3.5 text-zinc-500" />
+          <FilePlus className="w-3.5 h-3.5" aria-hidden="true" />
           <span>New Spreadsheet</span>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onOpenFileClick();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center justify-between transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between"
         >
-          <div className="flex items-center gap-2">
-            <FolderOpen className="w-3.5 h-3.5 text-zinc-500" />
+          <span className="flex items-center gap-2">
+            <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Open File...</span>
-          </div>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-500 bg-zinc-100 border border-zinc-200/80 rounded shadow-2xs">
-            Ctrl+O
-          </kbd>
+          </span>
+          <kbd className="ui-code text-[10px]">Ctrl+O</kbd>
         </button>
-        <div className="my-1 border-t border-zinc-100" />
+        <div role="separator" className="my-1 border-t border-line" />
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("xlsx");
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center justify-between transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between"
         >
-          <div className="flex items-center gap-2">
-            <Download className="w-3.5 h-3.5 text-zinc-800" />
+          <span className="flex items-center gap-2">
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Save as Excel (.xlsx)</span>
-          </div>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-500 bg-zinc-100 border border-zinc-200/80 rounded shadow-2xs">
-            Ctrl+S
-          </kbd>
+          </span>
+          <kbd className="ui-code text-[10px]">Ctrl+S</kbd>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("csv");
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
         >
-          <FileText className="w-3.5 h-3.5 text-zinc-500" />
+          <FileText className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Export Sheet as CSV</span>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("json");
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
         >
-          <Code className="w-3.5 h-3.5 text-zinc-500" />
+          <Code className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Export as JSON</span>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("html");
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
         >
-          <Globe className="w-3.5 h-3.5 text-zinc-500" />
+          <Globe className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Export as HTML Table</span>
         </button>
-        <div className="my-1 border-t border-zinc-100" />
+        <div role="separator" className="my-1 border-t border-line" />
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onPrint();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center justify-between transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between"
         >
-          <div className="flex items-center gap-2">
-            <Printer className="w-3.5 h-3.5 text-zinc-500" />
+          <span className="flex items-center gap-2">
+            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Print / PDF View</span>
-          </div>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-500 bg-zinc-100 border border-zinc-200/80 rounded shadow-2xs">
-            Ctrl+P
-          </kbd>
+          </span>
+          <kbd className="ui-code text-[10px]">Ctrl+P</kbd>
         </button>
       </div>
 
@@ -477,197 +641,264 @@ export const Header: React.FC<HeaderProps> = ({
       <div
         id="menu-edit"
         popover="auto"
-        onToggle={(e: any) => {
-          if (e.newState === "open") {
-            positionPopover(e.currentTarget, editBtnRef.current);
-          }
-        }}
-        className="w-52 bg-white/95 backdrop-blur-md rounded-xl shadow-xl border border-zinc-200/90 p-1 text-xs z-50"
+        role="menu"
+        aria-label="Edit menu"
+        onToggle={(e) => handlePopoverToggle("menu-edit", e)}
+        onKeyDown={handleMenuKeyDown}
+        className="ui-panel w-64 p-1 text-xs z-50"
       >
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onUndo();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center justify-between transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between"
         >
-          <div className="flex items-center gap-2">
-            <Undo2 className="w-3.5 h-3.5 text-zinc-500" />
+          <span className="flex items-center gap-2">
+            <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Undo</span>
-          </div>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-500 bg-zinc-100 border border-zinc-200/80 rounded shadow-2xs">
-            Ctrl+Z
-          </kbd>
+          </span>
+          <kbd className="ui-code text-[10px]">Ctrl+Z</kbd>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onRedo();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center justify-between transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between"
         >
-          <div className="flex items-center gap-2">
-            <Redo2 className="w-3.5 h-3.5 text-zinc-500" />
+          <span className="flex items-center gap-2">
+            <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Redo</span>
-          </div>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-500 bg-zinc-100 border border-zinc-200/80 rounded shadow-2xs">
-            Ctrl+Y
-          </kbd>
+          </span>
+          <kbd className="ui-code text-[10px]">Ctrl+Y</kbd>
         </button>
-        <div className="my-1 border-t border-zinc-100" />
+        <div role="separator" className="my-1 border-t border-line" />
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onOpenFindReplace();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center justify-between transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between"
         >
-          <div className="flex items-center gap-2">
-            <Search className="w-3.5 h-3.5 text-zinc-500" />
+          <span className="flex items-center gap-2">
+            <Search className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Find & Replace</span>
-          </div>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-500 bg-zinc-100 border border-zinc-200/80 rounded shadow-2xs">
-            Ctrl+F
-          </kbd>
+          </span>
+          <kbd className="ui-code text-[10px]">Ctrl+F</kbd>
         </button>
-        <div className="my-1 border-t border-zinc-100" />
+        <div role="separator" className="my-1 border-t border-line" />
         <button
           type="button"
+          role="menuitem"
+          disabled={closedSheetCount <= 0}
+          onClick={(e) => {
+            closePopover(e);
+            onRestoreClosedSheet?.();
+          }}
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between disabled:opacity-40 disabled:pointer-events-none"
+        >
+          <span className="flex items-center gap-2">
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Restore Closed Sheet</span>
+            {closedSheetCount > 0 && (
+              <span className="ui-badge text-[10px] py-0 px-1.5">{closedSheetCount}</span>
+            )}
+          </span>
+          <kbd className="ui-code text-[10px]">Ctrl+Shift+T</kbd>
+        </button>
+        <div role="separator" className="my-1 border-t border-line" />
+        <button
+          type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onRequestClearSheet();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-[var(--danger-ink)] hover:bg-[var(--danger-tint)] rounded-md flex items-center gap-2"
         >
-          <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Clear Active Sheet</span>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onRequestDeleteSheet?.();
           }}
-          className="w-full px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-1.5 text-left text-[var(--danger-ink)] hover:bg-[var(--danger-tint)] rounded-md flex items-center gap-2"
         >
-          <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Delete Active Sheet</span>
         </button>
       </div>
 
-      {/* 3. Templates Menu Popover */}
+      {/* 3. Insert Menu Popover */}
+      <div
+        id="menu-insert"
+        popover="auto"
+        role="menu"
+        aria-label="Insert menu"
+        onToggle={(e) => handlePopoverToggle("menu-insert", e)}
+        onKeyDown={handleMenuKeyDown}
+        className="ui-panel w-56 p-1 text-xs z-50"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onClick={(e) => {
+            closePopover(e);
+            onInsertImageInCell?.();
+          }}
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
+        >
+          <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Image in cell…</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={(e) => {
+            closePopover(e);
+            onInsertImageOverCell?.();
+          }}
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
+        >
+          <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Image over cell…</span>
+        </button>
+        <div role="separator" className="my-1 border-t border-line" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={(e) => {
+            closePopover(e);
+            onInsertTextbox?.();
+          }}
+          className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center gap-2"
+        >
+          <Square className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Textbox</span>
+        </button>
+      </div>
+
+      {/* 4. Templates Menu Popover */}
       <div
         id="menu-templates"
         popover="auto"
-        onToggle={(e: any) => {
-          if (e.newState === "open") {
-            positionPopover(e.currentTarget, templatesBtnRef.current);
-          }
-        }}
-        className="w-64 bg-white/95 backdrop-blur-md rounded-xl shadow-xl border border-zinc-200/90 p-1 text-xs z-50"
+        role="menu"
+        aria-label="Templates menu"
+        onToggle={(e) => handlePopoverToggle("menu-templates", e)}
+        onKeyDown={handleMenuKeyDown}
+        className="ui-panel w-64 p-1 text-xs z-50"
       >
-        <div className="px-2.5 py-1 text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">
-          Sample Spreadsheets
-        </div>
+        <div className="ui-eyebrow px-2.5 py-1">Sample Spreadsheets</div>
         {SAMPLE_TEMPLATES.map((tmpl) => (
           <button
             key={tmpl.id}
             type="button"
+            role="menuitem"
             onClick={(e) => {
               closePopover(e);
               onRequestLoadTemplate(tmpl.id);
             }}
-            className="w-full px-2.5 py-1.5 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex flex-col transition-colors cursor-pointer"
+            className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex flex-col"
           >
-            <span className="font-semibold text-zinc-900">{tmpl.name}</span>
-            <span className="text-[11px] text-zinc-500 line-clamp-1">{tmpl.description}</span>
+            <span className="font-medium text-ink">{tmpl.name}</span>
+            <span className="text-[11px] text-muted line-clamp-1">{tmpl.description}</span>
           </button>
         ))}
       </div>
 
-      {/* 4. Export Menu Popover */}
+      {/* 5. Export Menu Popover */}
       <div
         id="menu-export"
         popover="auto"
-        onToggle={(e: any) => {
-          if (e.newState === "open") {
-            positionPopover(e.currentTarget, exportBtnRef.current);
-          }
-        }}
-        className="w-56 bg-white/95 backdrop-blur-md rounded-xl shadow-xl border border-zinc-200/90 p-1 text-xs z-50"
+        role="menu"
+        aria-label="Export menu"
+        onToggle={(e) => handlePopoverToggle("menu-export", e)}
+        onKeyDown={handleMenuKeyDown}
+        className="ui-panel w-60 p-1 text-xs z-50"
       >
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("xlsx");
           }}
-          className="w-full px-2.5 py-2 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-2 text-left hover:bg-fill rounded-md flex items-center gap-2.5"
         >
-          <FileSpreadsheet className="w-4 h-4 text-zinc-900" />
+          <FileSpreadsheet className="w-4 h-4 text-ink" aria-hidden="true" />
           <div>
-            <div className="font-semibold text-zinc-900">Microsoft Excel (.xlsx)</div>
-            <div className="text-[10px] text-zinc-400">Preserves formulas & multi-sheet</div>
+            <div className="font-medium text-ink">Microsoft Excel (.xlsx)</div>
+            <div className="text-[11px] text-muted">Preserves formulas, images & multi-sheet</div>
           </div>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("csv");
           }}
-          className="w-full px-2.5 py-2 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-2 text-left hover:bg-fill rounded-md flex items-center gap-2.5"
         >
-          <FileText className="w-4 h-4 text-zinc-600" />
+          <FileText className="w-4 h-4 text-ink-soft" aria-hidden="true" />
           <div>
-            <div className="font-semibold text-zinc-900">CSV (.csv)</div>
-            <div className="text-[10px] text-zinc-400">Current active sheet only</div>
+            <div className="font-medium text-ink">CSV (.csv)</div>
+            <div className="text-[11px] text-muted">Current active sheet only</div>
           </div>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("json");
           }}
-          className="w-full px-2.5 py-2 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-2 text-left hover:bg-fill rounded-md flex items-center gap-2.5"
         >
-          <Code className="w-4 h-4 text-zinc-600" />
+          <Code className="w-4 h-4 text-ink-soft" aria-hidden="true" />
           <div>
-            <div className="font-semibold text-zinc-900">JSON Data (.json)</div>
-            <div className="text-[10px] text-zinc-400">Structured array objects</div>
+            <div className="font-medium text-ink">JSON Data (.json)</div>
+            <div className="text-[11px] text-muted">Structured array objects</div>
           </div>
         </button>
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onExport("html");
           }}
-          className="w-full px-2.5 py-2 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-2 text-left hover:bg-fill rounded-md flex items-center gap-2.5"
         >
-          <Globe className="w-4 h-4 text-zinc-600" />
+          <Globe className="w-4 h-4 text-ink-soft" aria-hidden="true" />
           <div>
-            <div className="font-semibold text-zinc-900">HTML Table (.html)</div>
-            <div className="text-[10px] text-zinc-400">Web-viewable table</div>
+            <div className="font-medium text-ink">HTML Table (.html)</div>
+            <div className="text-[11px] text-muted">Web-viewable table</div>
           </div>
         </button>
-        <div className="my-1 border-t border-zinc-100" />
+        <div role="separator" className="my-1 border-t border-line" />
         <button
           type="button"
+          role="menuitem"
           onClick={(e) => {
             closePopover(e);
             onPrint();
           }}
-          className="w-full px-2.5 py-2 text-left text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100/80 rounded-lg flex items-center gap-2.5 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-2 text-left hover:bg-fill rounded-md flex items-center gap-2.5"
         >
-          <Printer className="w-4 h-4 text-zinc-600" />
-          <div>
-            <div className="font-semibold text-zinc-900">Print / Save as PDF</div>
-          </div>
+          <Printer className="w-4 h-4 text-ink-soft" aria-hidden="true" />
+          <div className="font-medium text-ink">Print / Save as PDF</div>
         </button>
       </div>
     </header>

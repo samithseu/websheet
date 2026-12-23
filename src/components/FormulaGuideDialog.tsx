@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from "react";
-import { X, Plus } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { X, Plus, Search } from "lucide-react";
+import { FORMULA_CATALOG, FORMULA_CATEGORIES, type FormulaCategory } from "../utils/formulaCatalog";
 
 interface FormulaGuideDialogProps {
   isOpen: boolean;
@@ -7,202 +8,185 @@ interface FormulaGuideDialogProps {
   onInsertFormula: (formulaTemplate: string) => void;
 }
 
-interface FormulaItem {
-  name: string;
-  syntax: string;
-  description: string;
-  example: string;
-  template: string;
-}
-
-const FORMULAS: FormulaItem[] = [
-  {
-    name: "SUM",
-    syntax: "=SUM(number1, [number2], ...)",
-    description: "Calculates the sum of a range or list of numbers.",
-    example: "=SUM(A1:A10)",
-    template: "=SUM()",
-  },
-  {
-    name: "AVERAGE",
-    syntax: "=AVERAGE(number1, [number2], ...)",
-    description: "Calculates the arithmetic mean of a range of numbers.",
-    example: "=AVERAGE(B2:B20)",
-    template: "=AVERAGE()",
-  },
-  {
-    name: "MAX",
-    syntax: "=MAX(number1, [number2], ...)",
-    description: "Returns the largest value from a set of numbers.",
-    example: "=MAX(C1:C15)",
-    template: "=MAX()",
-  },
-  {
-    name: "MIN",
-    syntax: "=MIN(number1, [number2], ...)",
-    description: "Returns the smallest value from a set of numbers.",
-    example: "=MIN(D1:D15)",
-    template: "=MIN()",
-  },
-  {
-    name: "IF",
-    syntax: "=IF(condition, value_if_true, value_if_false)",
-    description: "Returns one value if condition is TRUE and another if FALSE.",
-    example: '=IF(A1>50, "Pass", "Fail")',
-    template: '=IF(A1>0, "Yes", "No")',
-  },
-  {
-    name: "AND",
-    syntax: "=AND(logical1, [logical2], ...)",
-    description: "Returns TRUE if all arguments evaluate to TRUE.",
-    example: "=AND(A1>10, B1<20)",
-    template: "=AND(A1>0, B1>0)",
-  },
-  {
-    name: "OR",
-    syntax: "=OR(logical1, [logical2], ...)",
-    description: "Returns TRUE if any argument evaluates to TRUE.",
-    example: '=OR(A1="Yes", B1="Yes")',
-    template: "=OR(A1=1, B1=1)",
-  },
-  {
-    name: "CONCAT",
-    syntax: "=CONCAT(text1, [text2], ...)",
-    description: "Combines the text from multiple ranges and/or strings.",
-    example: '=CONCAT(A1, " ", B1)',
-    template: "=CONCAT(A1, B1)",
-  },
-  {
-    name: "Arithmetic Math",
-    syntax: "=[cell/number] [+, -, *, /, ^] [cell/number]",
-    description: "Direct mathematical calculations with standard operators.",
-    example: "=A1*1.08 + B2",
-    template: "=A1*B1",
-  },
-];
-
 export const FormulaGuideDialog: React.FC<FormulaGuideDialogProps> = ({
   isOpen,
   onClose,
   onInsertFormula,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const invokerRef = useRef<HTMLElement | null>(null);
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState<FormulaCategory | "All">("All");
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
     if (isOpen) {
-      if (!dialog.open) {
-        dialog.showModal();
-      }
-    } else {
-      if (dialog.open) {
-        dialog.close();
-      }
+      invokerRef.current = document.activeElement as HTMLElement | null;
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+      invokerRef.current?.focus();
     }
   }, [isOpen]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return FORMULA_CATALOG.filter((item) => {
+      if (category !== "All" && item.category !== category) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.syntax.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q)
+      );
+    });
+  }, [query, category]);
 
   return (
     <dialog
       ref={dialogRef}
+      aria-labelledby="formula-guide-title"
       onCancel={(e) => {
         e.preventDefault();
         onClose();
       }}
-      onClose={onClose}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
       className="outline-none"
     >
-      <div className="bg-white rounded-2xl shadow-2xl w-[90vw] max-w-2xl max-h-[85vh] flex flex-col border border-zinc-200/90 overflow-hidden ring-1 ring-black/[0.04]">
+      <div className="bg-paper rounded-2xl w-[92vw] max-w-3xl max-h-[85vh] flex flex-col border border-edge overflow-hidden shadow-xl">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50/50">
+        <div className="px-6 py-4 border-b border-line flex items-center justify-between bg-surface">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-mono font-bold text-sm border border-blue-100">
+            <span className="ui-icon-tile h-8 w-8 font-mono font-semibold text-xs text-[var(--accent)]">
               fx
-            </div>
+            </span>
             <div>
-              <h2 className="text-sm font-semibold text-zinc-900 tracking-tight">
-                Formulas Reference
+              <h2 id="formula-guide-title" className="text-sm font-medium text-ink tracking-tight">
+                Formulas Reference ({FORMULA_CATALOG.length} functions)
               </h2>
-              <p className="text-xs text-zinc-500">Supported calculations and function syntax</p>
+              <p className="text-xs text-muted">
+                Unified formula engine with cross-sheet refs & cycle detection
+              </p>
             </div>
           </div>
-          <form method="dialog">
-            <button
-              type="submit"
-              onClick={onClose}
-              className="size-7 text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 rounded-lg flex items-center justify-center transition-all active:scale-[0.98] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </form>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close formula guide"
+            className="ui-btn-icon touch-target text-muted hover:text-ink"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
         </div>
 
-        {/* Content */}
-        <div className="overflow-y-auto p-6 space-y-3">
-          <div className="grid grid-cols-1 gap-2.5">
-            {FORMULAS.map((item) => (
+        {/* Search & Category Filter */}
+        <div className="px-6 py-3 border-b border-line bg-paper space-y-2.5">
+          <div className="relative">
+            <label htmlFor="ws-formula-search" className="sr-only">
+              Search formulas
+            </label>
+            <Search
+              className="w-3.5 h-3.5 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              id="ws-formula-search"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by function name, syntax, or description..."
+              className="ui-input pl-9 text-xs"
+            />
+          </div>
+
+          <div
+            className="flex items-center gap-1 overflow-x-auto pb-0.5"
+            role="group"
+            aria-label="Filter formulas by category"
+          >
+            <button
+              type="button"
+              aria-pressed={category === "All"}
+              onClick={() => setCategory("All")}
+              className="ui-segment whitespace-nowrap"
+            >
+              All
+            </button>
+            {FORMULA_CATEGORIES.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                aria-pressed={category === cat}
+                onClick={() => setCategory(cat)}
+                className="ui-segment whitespace-nowrap"
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Formula List */}
+        <div className="overflow-y-auto p-6 space-y-2.5 flex-1">
+          <p className="sr-only" aria-live="polite">
+            Showing {filtered.length} {filtered.length === 1 ? "formula" : "formulas"}
+          </p>
+          {filtered.length === 0 ? (
+            <p className="text-sm text-muted text-center py-8">
+              No formulas match &ldquo;{query}&rdquo;.
+            </p>
+          ) : (
+            filtered.map((item) => (
               <div
                 key={item.name}
-                className="p-3.5 rounded-xl border border-zinc-200/80 hover:border-zinc-300 hover:bg-zinc-50/50 bg-white transition-all shadow-2xs group"
+                className="p-3.5 rounded-xl border border-line hover:border-edge bg-paper transition-colors"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-zinc-900 text-xs">{item.name}</span>
-                      <code className="text-[11px] px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-700 font-mono border border-zinc-200/60">
-                        {item.syntax}
-                      </code>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-ink text-xs font-mono">{item.name}</span>
+                      <span className="ui-badge text-[10px]">{item.category}</span>
+                      <code className="ui-code text-[11px]">{item.syntax}</code>
                     </div>
-                    <p className="text-xs text-zinc-600 mt-1 leading-relaxed">{item.description}</p>
-                    <div className="flex items-center gap-2 mt-2 text-[11px] text-zinc-500 font-medium">
+                    <p className="text-xs text-ink-soft mt-1.5 leading-relaxed">
+                      {item.description}
+                    </p>
+                    <div className="flex items-center gap-2 mt-2 text-[11px] text-muted">
                       <span>Example:</span>
-                      <code className="font-mono text-xs text-zinc-800 bg-zinc-50 border border-zinc-200 px-1.5 py-0.5 rounded">
-                        {item.example}
-                      </code>
+                      <code className="ui-code text-[11px]">{item.example}</code>
                     </div>
                   </div>
-
                   <button
                     type="button"
                     onClick={() => {
                       onInsertFormula(item.template);
                       onClose();
                     }}
-                    className="flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200/60 rounded-lg hover:bg-blue-100/80 transition-all active:scale-[0.98] shadow-2xs cursor-pointer shrink-0"
+                    className="ui-btn-secondary ui-btn-sm shrink-0 gap-1"
                     title={`Insert ${item.template} into cell`}
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Insert</span>
                   </button>
                 </div>
               </div>
-            ))}
-          </div>
-
-          <div className="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200 text-xs text-zinc-600 leading-relaxed">
-            <strong className="font-semibold text-zinc-900 block mb-0.5">
-              Instant Calculation Tip
-            </strong>
-            Type an equals sign <code className="font-mono font-semibold text-zinc-800">=</code> in
-            any cell or the formula bar to begin a formula. Click or drag across cells in the grid
-            to automatically reference coordinate ranges like{" "}
-            <code className="font-mono text-zinc-800">A1:B10</code>. Parentheses close automatically
-            when pressing Enter.
-          </div>
+            ))
+          )}
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3 border-t border-zinc-100 bg-zinc-50/50 flex justify-end">
-          <form method="dialog">
-            <button
-              type="submit"
-              onClick={onClose}
-              className="h-8 px-4 text-xs font-medium text-zinc-700 bg-white border border-zinc-200/90 rounded-lg hover:bg-zinc-50 transition-all active:scale-[0.98] shadow-2xs cursor-pointer"
-            >
-              Close
-            </button>
-          </form>
+        <div className="px-6 py-3 border-t border-line bg-surface flex justify-between items-center text-xs text-muted">
+          <span className="tabular-nums">
+            Showing {filtered.length} of {FORMULA_CATALOG.length} functions
+          </span>
+          <button type="button" onClick={onClose} className="ui-btn-secondary ui-btn-sm">
+            Close
+          </button>
         </div>
       </div>
     </dialog>

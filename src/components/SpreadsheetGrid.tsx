@@ -1,4 +1,4 @@
-import { useEffect, useRef, useImperativeHandle, forwardRef } from "react";
+import { useEffect, useRef, useImperativeHandle, forwardRef, useState, useCallback } from "react";
 import "x-data-spreadsheet";
 import * as XLSX from "xlsx";
 import {
@@ -6,12 +6,36 @@ import {
   isFormulaSupportedByGrid,
   autoCloseParentheses,
   isFormulaAwaitingOperand,
-  type XSpreadsheetData,
 } from "../utils/spreadsheetConverter";
 import type { SelectionStats } from "./FormulaBar";
-import { getSpreadsheetFactory, type XSpreadsheetInstance } from "../types/spreadsheet";
+import {
+  getSpreadsheetFactory,
+  getXSpreadsheetHooks,
+  type CanvasThemePalette,
+  type ClosedSheetSnapshot,
+  type XSpreadsheetCell,
+  type XSpreadsheetData,
+  type XSpreadsheetDataProxy,
+  type XSpreadsheetInstance,
+} from "../types/spreadsheet";
+import {
+  createEmptyWorkbookAssets,
+  type FloatingImageObject,
+  type MediaAsset,
+  type SheetOverlayObject,
+  type TextboxObject,
+  type WorkbookAssets,
+  DEFAULT_TEXTBOX_STYLE,
+} from "../types/workbookAssets";
 import { calculateAutofitColumnWidth, calculateAutofitAllColumns } from "../utils/columnAutofit";
 import type { CellRange } from "../utils/printRenderer";
+import {
+  evaluateWorkbookFormula,
+  installXSpreadsheetFormulaHook,
+  type FormulaScalar,
+} from "../utils/formulaEngine";
+import { CellImageCache, createCellImageDrawer } from "../utils/cellImageRenderer";
+import { SheetOverlayLayer } from "./SheetOverlayLayer";
 
 export interface SpreadsheetGridRef {
   loadData: (data: XSpreadsheetData) => void;
@@ -21,6 +45,7 @@ export interface SpreadsheetGridRef {
   redo: () => void;
   clearCurrentSheet: () => void;
   deleteCurrentSheet: () => void;
+  restoreClosedSheet: (snapshot: ClosedSheetSnapshot) => boolean;
   reRender: () => void;
   selectCell: (sheetIndex: number, rowIndex: number, colIndex: number) => void;
   getActiveSheetName: () => string;
@@ -30,26 +55,54 @@ export interface SpreadsheetGridRef {
   autofitAllColumns: () => void;
   getSelectedRange: () => CellRange | null;
   syncFormulaText: (text: string) => void;
+  insertImageInCell: (asset: MediaAsset, fit?: "contain" | "cover") => void;
+  removeImageInCell: () => void;
+  addFloatingImage: (asset: MediaAsset) => FloatingImageObject;
+  addTextbox: (initialText?: string) => TextboxObject;
+  focusGrid: () => void;
+  setCanvasTheme: (palette: CanvasThemePalette) => void;
+  jumpToCellCoord: (coord: string) => boolean;
 }
 
 interface SpreadsheetGridProps {
   initialData: XSpreadsheetData;
+  assets?: WorkbookAssets;
+  onAssetsChange?: (assets: WorkbookAssets) => void;
   onDataChange: (data: XSpreadsheetData) => void;
+  onSheetDirty?: () => void;
+  onSheetDeleted?: (snapshot: ClosedSheetSnapshot) => void;
+  onActiveSheetChange?: (sheetIndex: number, sheetName: string) => void;
   onActiveCellChange: (coord: string, text: string, rowIndex: number, colIndex: number) => void;
   onSelectionStatsChange: (stats: SelectionStats | null) => void;
   onPrintRequest?: () => void;
   onAllSheetsDeleted?: () => void;
+  onAnnounce?: (message: string) => void;
+  canvasTheme?: CanvasThemePalette;
+}
+
+function getActiveSheetIndexFromInstance(s: XSpreadsheetInstance | null): number {
+  if (!s || !s.datas) return 0;
+  const current = s.sheet?.data;
+  const idx = s.datas.findIndex((d) => d === current);
+  return idx >= 0 ? idx : 0;
 }
 
 export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridProps>(
   (
     {
       initialData,
+      assets,
+      onAssetsChange,
       onDataChange,
+      onSheetDirty,
+      onSheetDeleted,
+      onActiveSheetChange,
       onActiveCellChange,
       onSelectionStatsChange,
       onPrintRequest,
       onAllSheetsDeleted,
+      onAnnounce,
+      canvasTheme,
     },
     ref,
   ) => {
@@ -58,21 +111,45 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
     const activeCellPosRef = useRef<{ r: number; c: number }>({ r: 0, c: 0 });
     const isAllSelectedRef = useRef(false);
     const selectedRangeRef = useRef<CellRange | null>(null);
-
-    // Initial data captured for mount only (per AGENTS.md)
     const initialDataRef = useRef(initialData);
+    const initialThemeRef = useRef(canvasTheme);
+    const assetsRef = useRef<WorkbookAssets>(assets ?? createEmptyWorkbookAssets());
+    const frameEvalCacheRef = useRef<Map<string, FormulaScalar>>(new Map());
+    const imageCacheRef = useRef<CellImageCache | null>(null);
+    const prevSheetNamesRef = useRef<string[]>(initialData.map((sh) => sh.name));
 
-    // Stable references to callbacks updated outside render
+    const [overlayPortalEl, setOverlayPortalEl] = useState<HTMLElement | null>(null);
+    const [activeSheetNameState, setActiveSheetNameState] = useState(
+      initialData[0]?.name || "Sheet1",
+    );
+    const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+    const [scrollVersion, setScrollVersion] = useState(0);
+
+    // Keep latest assets & callbacks in refs without re-mounting grid
+    useEffect(() => {
+      assetsRef.current = assets ?? createEmptyWorkbookAssets();
+      if (imageCacheRef.current) {
+        imageCacheRef.current.prune(new Set(Object.keys(assetsRef.current.media)));
+      }
+      spreadsheetInstanceRef.current?.reRender?.();
+    }, [assets]);
+
     const onDataChangeRef = useRef(onDataChange);
+    const onSheetDirtyRef = useRef(onSheetDirty);
+    const onSheetDeletedRef = useRef(onSheetDeleted);
+    const onActiveSheetChangeRef = useRef(onActiveSheetChange);
     const onActiveCellChangeRef = useRef(onActiveCellChange);
     const onSelectionStatsChangeRef = useRef(onSelectionStatsChange);
     const onPrintRequestRef = useRef(onPrintRequest);
     const onAllSheetsDeletedRef = useRef(onAllSheetsDeleted);
+    const onAssetsChangeRef = useRef(onAssetsChange);
+    const onAnnounceRef = useRef(onAnnounce);
 
     const handleSelectAllRef = useRef<() => void>(() => {});
     const autofitColumnRef = useRef<(colIndex: number) => void>(() => {});
     const autofitAllColumnsRef = useRef<() => void>(() => {});
     const syncFormulaTextRef = useRef<(text: string) => void>(() => {});
+    const jumpToCellCoordRef = useRef<(coord: string) => boolean>(() => false);
 
     interface FormulaRefSession {
       isActive: boolean;
@@ -100,30 +177,97 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
 
     useEffect(() => {
       onDataChangeRef.current = onDataChange;
+      onSheetDirtyRef.current = onSheetDirty;
+      onSheetDeletedRef.current = onSheetDeleted;
+      onActiveSheetChangeRef.current = onActiveSheetChange;
       onActiveCellChangeRef.current = onActiveCellChange;
       onSelectionStatsChangeRef.current = onSelectionStatsChange;
       onPrintRequestRef.current = onPrintRequest;
       onAllSheetsDeletedRef.current = onAllSheetsDeleted;
+      onAssetsChangeRef.current = onAssetsChange;
+      onAnnounceRef.current = onAnnounce;
     });
 
-    // Expose handles to parent
+    const handleUpdateOverlays = useCallback((sheetName: string, next: SheetOverlayObject[]) => {
+      const current = assetsRef.current;
+      const updated: WorkbookAssets = {
+        ...current,
+        overlaysBySheet: {
+          ...current.overlaysBySheet,
+          [sheetName]: next,
+        },
+      };
+      assetsRef.current = updated;
+      onAssetsChangeRef.current?.(updated);
+      onSheetDirtyRef.current?.();
+    }, []);
+
+    const handleConvertImageToCell = useCallback(
+      (obj: FloatingImageObject) => {
+        const s = spreadsheetInstanceRef.current;
+        if (!s?.sheet?.data) return;
+        const { r, c } = activeCellPosRef.current;
+        const proxy = s.sheet.data;
+        const existing = proxy.getCell(r, c);
+        if (existing) {
+          existing.image = {
+            assetId: obj.assetId,
+            fit: "contain",
+            altText: obj.altText,
+          };
+        } else {
+          proxy.setCellText(r, c, "", "finished");
+          const created = proxy.getCell(r, c);
+          if (created) {
+            created.image = {
+              assetId: obj.assetId,
+              fit: "contain",
+              altText: obj.altText,
+            };
+          }
+        }
+        const list = (assetsRef.current.overlaysBySheet[obj.sheetName] ?? []).filter(
+          (item) => item.id !== obj.id,
+        );
+        handleUpdateOverlays(obj.sheetName, list);
+        setSelectedOverlayId(null);
+        s.reRender();
+        onSheetDirtyRef.current?.();
+        onAnnounceRef.current?.("Converted floating image into active cell.");
+      },
+      [handleUpdateOverlays],
+    );
+
+    // Sync live theme palette changes
+    useEffect(() => {
+      if (!canvasTheme) return;
+      const hooks = getXSpreadsheetHooks();
+      hooks?.setCanvasTheme(canvasTheme);
+      spreadsheetInstanceRef.current?.reRender?.();
+    }, [canvasTheme]);
+
+    // Expose imperative ref API
     useImperativeHandle(ref, () => ({
       loadData: (data: XSpreadsheetData) => {
-        if (spreadsheetInstanceRef.current) {
-          try {
-            const normalized = normalizeSpreadsheetData(data);
-            spreadsheetInstanceRef.current.loadData(normalized);
-            selectedRangeRef.current = null;
-            const sheetInstance = (spreadsheetInstanceRef.current as any).sheet;
-            if (sheetInstance?.print) {
-              sheetInstance.print.preview = () => {
-                onPrintRequestRef.current?.();
-              };
-            }
-            onDataChangeRef.current(spreadsheetInstanceRef.current.getData());
-          } catch (err) {
-            console.error("Failed to load data into spreadsheet grid:", err);
+        const s = spreadsheetInstanceRef.current;
+        if (!s) return;
+        try {
+          const normalized = normalizeSpreadsheetData(data);
+          s.loadData(normalized);
+          prevSheetNamesRef.current = normalized.map((sh) => sh.name);
+          selectedRangeRef.current = null;
+          setSelectedOverlayId(null);
+          const idx = getActiveSheetIndexFromInstance(s);
+          const name = s.sheet?.data?.name || normalized[0]?.name || "Sheet1";
+          setActiveSheetNameState(name);
+          const sheetInstance = s.sheet as unknown as { print?: { preview?: () => void } };
+          if (sheetInstance?.print) {
+            sheetInstance.print.preview = () => onPrintRequestRef.current?.();
           }
+          onActiveSheetChangeRef.current?.(idx, name);
+          onDataChangeRef.current(s.getData());
+        } catch (err) {
+          console.error("Failed to load data into spreadsheet grid:", err);
         }
       },
       getData: () => {
@@ -133,26 +277,31 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         return initialDataRef.current;
       },
       setCellText: (rowIndex: number, colIndex: number, text: string) => {
-        if (spreadsheetInstanceRef.current) {
-          const s = spreadsheetInstanceRef.current;
-          const cell = s.cell(rowIndex, colIndex);
-          if (cell) {
-            if (!text.startsWith("=")) {
-              delete (cell as any).formula;
-            } else if (!isFormulaSupportedByGrid(text)) {
-              (cell as any).formula = text.slice(1);
-            } else {
-              delete (cell as any).formula;
-            }
+        const s = spreadsheetInstanceRef.current;
+        if (!s?.sheet?.data) return;
+        const proxy = s.sheet.data;
+        const prevCell = proxy.getCell(rowIndex, colIndex);
+        const preservedImage = prevCell?.image;
+        proxy.setCellText(rowIndex, colIndex, text, "finished");
+        const nextCell = proxy.getCell(rowIndex, colIndex);
+        if (nextCell) {
+          if (preservedImage) nextCell.image = preservedImage;
+          if (!text.startsWith("=")) {
+            delete nextCell.formula;
+          } else if (!isFormulaSupportedByGrid(text)) {
+            nextCell.formula = text.slice(1);
+          } else {
+            delete nextCell.formula;
           }
-          s.cellText(rowIndex, colIndex, text);
-          try {
-            s.reRender();
-          } catch (err) {
-            console.warn("Error during reRender after setCellText:", err);
-          }
-          onDataChangeRef.current(s.getData());
         }
+        frameEvalCacheRef.current.clear();
+        try {
+          s.reRender();
+        } catch (err) {
+          console.warn("Error during reRender after setCellText:", err);
+        }
+        onSheetDirtyRef.current?.();
+        onDataChangeRef.current(s.getData());
       },
       undo: () => {
         spreadsheetInstanceRef.current?.sheet?.undo?.();
@@ -161,11 +310,13 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         spreadsheetInstanceRef.current?.sheet?.redo?.();
       },
       clearCurrentSheet: () => {
-        if (spreadsheetInstanceRef.current?.sheet?.data?.rows) {
-          spreadsheetInstanceRef.current.sheet.data.rows.clear();
-          spreadsheetInstanceRef.current.reRender();
-          onDataChangeRef.current(spreadsheetInstanceRef.current.getData());
-        }
+        const s = spreadsheetInstanceRef.current;
+        if (!s?.sheet?.data?.rows) return;
+        s.sheet.data.rows.clear();
+        frameEvalCacheRef.current.clear();
+        s.reRender();
+        onSheetDirtyRef.current?.();
+        onDataChangeRef.current(s.getData());
       },
       deleteCurrentSheet: () => {
         const s = spreadsheetInstanceRef.current;
@@ -179,62 +330,205 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         }
         s.deleteSheet?.();
       },
+      restoreClosedSheet: (snapshot: ClosedSheetSnapshot) => {
+        const s = spreadsheetInstanceRef.current;
+        if (!s) return false;
+        const currentSheets = s.getData();
+        const insertIdx = Math.max(0, Math.min(snapshot.originalIndex, currentSheets.length));
+        const nextSheets = currentSheets.slice();
+        nextSheets.splice(insertIdx, 0, snapshot.sheet);
+        s.loadData(normalizeSpreadsheetData(nextSheets));
+        prevSheetNamesRef.current = nextSheets.map((sh) => sh.name);
+        if (snapshot.overlays.length > 0) {
+          const updated: WorkbookAssets = {
+            ...assetsRef.current,
+            overlaysBySheet: {
+              ...assetsRef.current.overlaysBySheet,
+              [snapshot.sheet.name]: snapshot.overlays,
+            },
+          };
+          assetsRef.current = updated;
+          onAssetsChangeRef.current?.(updated);
+        }
+        setActiveSheetNameState(snapshot.sheet.name);
+        onActiveSheetChangeRef.current?.(insertIdx, snapshot.sheet.name);
+        onDataChangeRef.current(s.getData());
+        onSheetDirtyRef.current?.();
+        onAnnounceRef.current?.(`Restored sheet ${snapshot.sheet.name}`);
+        return true;
+      },
       reRender: () => {
+        frameEvalCacheRef.current.clear();
         spreadsheetInstanceRef.current?.sheet?.reload?.();
       },
       selectCell: (sheetIndex: number, rowIndex: number, colIndex: number) => {
         const s = spreadsheetInstanceRef.current;
-        if (s) {
-          // Switch sheet tab if requested
-          const bottombar = s.bottombar;
-          if (bottombar?.menu?.items) {
-            const item = bottombar.menu.items[sheetIndex];
-            if (item?.el) {
-              item.el.click();
-            }
-          }
-
-          // Focus cell coordinate
-          const cellCoord = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex });
-          const cell = s.cell(rowIndex, colIndex, sheetIndex);
-          const text = cell?.text !== undefined ? String(cell.text) : "";
-          activeCellPosRef.current = { r: rowIndex, c: colIndex };
-          onActiveCellChangeRef.current(cellCoord, text, rowIndex, colIndex);
+        if (!s) return;
+        const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
+        const item = items?.[sheetIndex];
+        if (item?.el && getActiveSheetIndexFromInstance(s) !== sheetIndex) {
+          item.el.click();
         }
+        const proxy = s.sheet?.data;
+        if (proxy?.selector) {
+          proxy.selector.set(rowIndex, colIndex);
+          s.sheet.selector?.set?.(rowIndex, colIndex);
+          s.reRender();
+        }
+        const cellCoord = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex });
+        const cell = s.cell(rowIndex, colIndex, sheetIndex);
+        const text = cell?.text !== undefined ? String(cell.text) : "";
+        activeCellPosRef.current = { r: rowIndex, c: colIndex };
+        const name = s.sheet?.data?.name || "Sheet1";
+        setActiveSheetNameState(name);
+        onActiveSheetChangeRef.current?.(getActiveSheetIndexFromInstance(s), name);
+        onActiveCellChangeRef.current(cellCoord, text, rowIndex, colIndex);
       },
       getActiveSheetName: () => {
         return spreadsheetInstanceRef.current?.sheet?.data?.name || "Sheet1";
       },
-      getActiveSheetIndex: () => {
+      getActiveSheetIndex: () => getActiveSheetIndexFromInstance(spreadsheetInstanceRef.current),
+      selectAll: () => handleSelectAllRef.current(),
+      autofitColumn: (colIndex: number) => autofitColumnRef.current(colIndex),
+      autofitAllColumns: () => autofitAllColumnsRef.current(),
+      getSelectedRange: () => selectedRangeRef.current,
+      syncFormulaText: (text: string) => syncFormulaTextRef.current(text),
+      insertImageInCell: (asset: MediaAsset, fit: "contain" | "cover" = "contain") => {
         const s = spreadsheetInstanceRef.current;
-        if (!s || !s.datas) return 0;
-        const currentData = s.sheet?.data;
-        const idx = s.datas.findIndex((d) => d === currentData);
-        return idx >= 0 ? idx : 0;
+        if (!s?.sheet?.data) return;
+        const { r, c } = activeCellPosRef.current;
+        const proxy = s.sheet.data;
+        const nextAssets: WorkbookAssets = {
+          ...assetsRef.current,
+          media: { ...assetsRef.current.media, [asset.id]: asset },
+        };
+        assetsRef.current = nextAssets;
+        onAssetsChangeRef.current?.(nextAssets);
+
+        let cell = proxy.getCell(r, c);
+        if (!cell) {
+          proxy.setCellText(r, c, "", "finished");
+          cell = proxy.getCell(r, c);
+        }
+        if (cell) {
+          cell.image = {
+            assetId: asset.id,
+            fit,
+            altText: asset.altText || asset.filename || "Image",
+          };
+        }
+        s.reRender();
+        onSheetDirtyRef.current?.();
+        onAnnounceRef.current?.(`Inserted image into ${XLSX.utils.encode_cell({ r, c })}.`);
       },
-      selectAll: () => {
-        handleSelectAllRef.current();
+      removeImageInCell: () => {
+        const s = spreadsheetInstanceRef.current;
+        if (!s?.sheet?.data) return;
+        const { r, c } = activeCellPosRef.current;
+        const cell = s.sheet.data.getCell(r, c);
+        if (cell?.image) {
+          delete cell.image;
+          s.reRender();
+          onSheetDirtyRef.current?.();
+          onAnnounceRef.current?.("Removed cell image.");
+        }
       },
-      autofitColumn: (colIndex: number) => {
-        autofitColumnRef.current(colIndex);
+      addFloatingImage: (asset: MediaAsset) => {
+        const s = spreadsheetInstanceRef.current;
+        const sheetName = s?.sheet?.data?.name || "Sheet1";
+        const { r, c } = activeCellPosRef.current;
+        const existingOverlays = assetsRef.current.overlaysBySheet[sheetName] ?? [];
+        const maxSide = 280;
+        const scale = Math.min(1, maxSide / Math.max(asset.width || 1, asset.height || 1));
+        const obj: FloatingImageObject = {
+          id: `ov_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: "image",
+          sheetName,
+          assetId: asset.id,
+          from: { col: c, row: r, colOffPx: 8, rowOffPx: 8 },
+          widthPx: Math.max(48, Math.round((asset.width || 200) * scale)),
+          heightPx: Math.max(48, Math.round((asset.height || 150) * scale)),
+          altText: asset.altText || asset.filename || "Floating image",
+          zIndex: existingOverlays.length + 1,
+        };
+        const nextAssets: WorkbookAssets = {
+          media: { ...assetsRef.current.media, [asset.id]: asset },
+          overlaysBySheet: {
+            ...assetsRef.current.overlaysBySheet,
+            [sheetName]: [...existingOverlays, obj],
+          },
+        };
+        assetsRef.current = nextAssets;
+        onAssetsChangeRef.current?.(nextAssets);
+        setSelectedOverlayId(obj.id);
+        onSheetDirtyRef.current?.();
+        onAnnounceRef.current?.("Inserted floating image over cells.");
+        return obj;
       },
-      autofitAllColumns: () => {
-        autofitAllColumnsRef.current();
+      addTextbox: (initialText = "Double-click to edit") => {
+        const s = spreadsheetInstanceRef.current;
+        const sheetName = s?.sheet?.data?.name || "Sheet1";
+        const { r, c } = activeCellPosRef.current;
+        const existingOverlays = assetsRef.current.overlaysBySheet[sheetName] ?? [];
+        const obj: TextboxObject = {
+          id: `ov_tb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: "textbox",
+          sheetName,
+          from: { col: c, row: r, colOffPx: 12, rowOffPx: 12 },
+          widthPx: 220,
+          heightPx: 96,
+          text: initialText,
+          style: { ...DEFAULT_TEXTBOX_STYLE },
+          zIndex: existingOverlays.length + 1,
+        };
+        const nextAssets: WorkbookAssets = {
+          ...assetsRef.current,
+          overlaysBySheet: {
+            ...assetsRef.current.overlaysBySheet,
+            [sheetName]: [...existingOverlays, obj],
+          },
+        };
+        assetsRef.current = nextAssets;
+        onAssetsChangeRef.current?.(nextAssets);
+        setSelectedOverlayId(obj.id);
+        onSheetDirtyRef.current?.();
+        onAnnounceRef.current?.("Inserted textbox.");
+        return obj;
       },
-      getSelectedRange: () => {
-        return selectedRangeRef.current;
+      focusGrid: () => {
+        const overlayer = containerRef.current?.querySelector(
+          ".x-spreadsheet-overlayer",
+        ) as HTMLElement | null;
+        if (overlayer) {
+          if (!overlayer.hasAttribute("tabindex")) overlayer.tabIndex = 0;
+          overlayer.focus();
+        } else {
+          containerRef.current?.focus();
+        }
       },
-      syncFormulaText: (text: string) => {
-        syncFormulaTextRef.current(text);
+      setCanvasTheme: (palette: CanvasThemePalette) => {
+        getXSpreadsheetHooks()?.setCanvasTheme(palette);
+        spreadsheetInstanceRef.current?.reRender?.();
       },
+      jumpToCellCoord: (coord: string) => jumpToCellCoordRef.current(coord),
     }));
 
+    // Mount-only imperative x-data-spreadsheet setup
     useEffect(() => {
       let cancelled = false;
       const container = containerRef.current;
       if (!container) return;
 
       container.innerHTML = "";
+
+      // Apply initial theme BEFORE factory mount to eliminate white flash in dark mode
+      const hooks = getXSpreadsheetHooks();
+      if (initialThemeRef.current) {
+        hooks?.setCanvasTheme(initialThemeRef.current);
+      }
+
+      const imageCache = new CellImageCache();
+      imageCacheRef.current = imageCache;
 
       const factory = getSpreadsheetFactory();
       if (!factory) {
@@ -265,45 +559,151 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
       });
 
       if (cancelled) {
+        imageCache.dispose();
         container.innerHTML = "";
         return;
       }
 
       spreadsheetInstanceRef.current = s;
 
-      // Intercept deleteSheet to handle deleting the last sheet or multi-sheet deletion
-      if (typeof (s as any).deleteSheet === "function") {
-        const origDeleteSheet = (s as any).deleteSheet.bind(s);
-        (s as any).deleteSheet = function () {
+      // Wire unified zero-copy formula engine hook & in-cell image drawer hook
+      const uninstallFormulaHook = installXSpreadsheetFormulaHook(
+        () => s.datas || [],
+        () => frameEvalCacheRef.current,
+      );
+
+      let reRenderScheduled = false;
+      const scheduleReRender = () => {
+        if (reRenderScheduled || cancelled) return;
+        reRenderScheduled = true;
+        requestAnimationFrame(() => {
+          reRenderScheduled = false;
+          if (!cancelled) s.reRender();
+        });
+      };
+
+      const imageDrawer = createCellImageDrawer(
+        () => assetsRef.current,
+        imageCache,
+        scheduleReRender,
+      );
+      hooks?.setCellImageRenderer(imageDrawer);
+
+      // Re-key overlays safely whenever bottombar renames a sheet
+      const rekeyOverlays = (oldName: string, newName: string) => {
+        if (!oldName || !newName || oldName === newName) return;
+        const cur = assetsRef.current;
+        if (!cur.overlaysBySheet[oldName]) return;
+        const nextMap = { ...cur.overlaysBySheet };
+        nextMap[newName] = nextMap[oldName].map((item) => ({ ...item, sheetName: newName }));
+        delete nextMap[oldName];
+        const updated: WorkbookAssets = { ...cur, overlaysBySheet: nextMap };
+        assetsRef.current = updated;
+        onAssetsChangeRef.current?.(updated);
+      };
+
+      const syncActiveSheetName = () => {
+        const idx = getActiveSheetIndexFromInstance(s);
+        const name = s.sheet?.data?.name || "Sheet1";
+        setActiveSheetNameState(name);
+        setSelectedOverlayId(null);
+        onActiveSheetChangeRef.current?.(idx, name);
+      };
+
+      // Intercept bottombar callbacks for sheet add / swap / rename
+      if (s.bottombar) {
+        const bb = s.bottombar;
+        const origSwap = bb.swapFunc?.bind(bb);
+        bb.swapFunc = (index: number) => {
+          origSwap?.(index);
+          syncActiveSheetName();
+        };
+
+        const origAdd = bb.addFunc?.bind(bb);
+        bb.addFunc = () => {
+          origAdd?.();
+          prevSheetNamesRef.current = (s.datas || []).map((d) => d.name);
+          syncActiveSheetName();
+          onSheetDirtyRef.current?.();
+        };
+
+        const origUpdate = bb.updateFunc?.bind(bb);
+        bb.updateFunc = (index: number, value: string) => {
+          const oldName = s.datas?.[index]?.name ?? prevSheetNamesRef.current[index];
+          origUpdate?.(index, value);
+          if (oldName && oldName !== value) {
+            rekeyOverlays(oldName, value);
+          }
+          prevSheetNamesRef.current = (s.datas || []).map((d) => d.name);
+          syncActiveSheetName();
+          onSheetDirtyRef.current?.();
+        };
+      }
+
+      // Intercept deleteSheet to snapshot sheet + overlays BEFORE splicing
+      if (typeof s.deleteSheet === "function") {
+        const origDeleteSheet = s.deleteSheet.bind(s);
+        s.deleteSheet = function () {
           if (!s.datas || s.datas.length <= 1) {
             onAllSheetsDeletedRef.current?.();
             return;
           }
+          const bb = s.bottombar;
+          let targetIdx = -1;
+          if (bb?.items && bb.deleteEl) {
+            targetIdx = bb.items.findIndex((it) => it === bb.deleteEl);
+          }
+          if (targetIdx < 0) {
+            targetIdx = getActiveSheetIndexFromInstance(s);
+            if (bb?.items?.[targetIdx]) {
+              bb.deleteEl = bb.items[targetIdx];
+            }
+          }
+          const snapshotData = s.getData();
+          const targetSheet = snapshotData[targetIdx];
+          const targetOverlays = targetSheet
+            ? [...(assetsRef.current.overlaysBySheet[targetSheet.name] ?? [])]
+            : [];
           origDeleteSheet();
           if (s.datas.length === 0) {
             onAllSheetsDeletedRef.current?.();
             return;
           }
+          if (targetSheet) {
+            const snapshot: ClosedSheetSnapshot = {
+              id: `closed_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              sheet: targetSheet,
+              originalIndex: targetIdx,
+              overlays: targetOverlays,
+              closedAt: Date.now(),
+            };
+            onSheetDeletedRef.current?.(snapshot);
+          }
+          prevSheetNamesRef.current = (s.datas || []).map((d) => d.name);
+          syncActiveSheetName();
+          onSheetDirtyRef.current?.();
           onDataChangeRef.current(s.getData());
         };
       }
 
-      // Reference Highlight Overlay element for interactive formula reference selection
+      // Reference Highlight Overlay + Portal container for SheetOverlayLayer
       const overlayerCEl = (container.querySelector(".x-spreadsheet-overlayer-content") ||
         container.querySelector(".x-spreadsheet-overlayer")) as HTMLElement | null;
+      if (overlayerCEl) {
+        setOverlayPortalEl(overlayerCEl);
+      }
+
       const refHighlightEl = document.createElement("div");
       refHighlightEl.className = "x-spreadsheet-formula-ref-highlight";
       Object.assign(refHighlightEl.style, {
         position: "absolute",
-        border: "2px dashed #2563eb",
-        backgroundColor: "rgba(37, 99, 235, 0.09)",
+        border: "2px dashed var(--accent)",
+        backgroundColor: "rgba(0, 110, 232, 0.09)",
         borderRadius: "3px",
         pointerEvents: "none",
         zIndex: "11",
         display: "none",
         boxSizing: "border-box",
-        transition:
-          "left 0.03s ease-out, top 0.03s ease-out, width 0.03s ease-out, height 0.03s ease-out",
       });
       overlayerCEl?.appendChild(refHighlightEl);
 
@@ -312,9 +712,17 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
           refHighlightEl.style.display = "none";
           return;
         }
-        const currentSheet = (s as any).sheet;
-        if (!currentSheet?.data) return;
-        const rect = currentSheet.data.getRect(range);
+        const currentSheet = s.sheet as unknown as {
+          data?: {
+            getRect?: (r: CellRange) => {
+              left: number;
+              top: number;
+              width: number;
+              height: number;
+            };
+          };
+        };
+        const rect = currentSheet?.data?.getRect?.(range);
         if (!rect || rect.width <= 0 || rect.height <= 0) {
           refHighlightEl.style.display = "none";
           return;
@@ -330,15 +738,94 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         refHighlightEl.style.display = "none";
       };
 
-      // Defensive try-catch around canvas table render & sync reference highlight overlay
-      const sheetInstance = (s as any).sheet;
-      if (sheetInstance?.table && typeof sheetInstance.table.render === "function") {
+      // Reset per-frame formula cache on every table.render() & bump overlay scrollVersion if scrolled
+      let lastScrollX = -1;
+      let lastScrollY = -1;
+      const sheetInstance = s.sheet as unknown as {
+        table?: { render: () => void };
+        print?: { preview?: () => void };
+        editor?: {
+          setCell?: (cell: unknown, validator: unknown) => void;
+          clear?: () => void;
+          setOffset?: (offset: unknown, pos: string) => void;
+          setText?: (text: string) => void;
+          inputText?: string;
+          textEl?: { el?: HTMLTextAreaElement };
+          areaEl?: { el?: HTMLElement };
+        };
+        selector?: {
+          set: (ri: number, ci: number, indexesUpdated?: boolean) => void;
+          indexes?: [number, number];
+        };
+        data?: XSpreadsheetDataProxy & {
+          getRect?: (r: CellRange) => { left: number; top: number; width: number; height: number };
+          getSelectedRect?: () => { left: number; top: number; width: number; height: number };
+          getSelectedCell?: () => XSpreadsheetCell | undefined;
+          getSelectedValidator?: () => unknown;
+          getCellStyleOrDefault?: (
+            r: number,
+            c: number,
+          ) => {
+            bgcolor?: string;
+            font?: { name?: string; size?: number; bold?: boolean; italic?: boolean };
+          } | null;
+          getCellRectByXY?: (
+            x: number,
+            y: number,
+          ) => { ri: number; ci: number; left: number; width: number; top: number; height: number };
+          merges?: { getFirstIncludes?: (r: number, c: number) => CellRange | undefined };
+          changeData?: (cb: () => void) => void;
+          cols?: {
+            len?: number;
+            indexWidth?: number;
+            setWidth?: (ci: number, w: number) => void;
+            sumWidth?: (min: number, max: number) => number;
+          };
+          rows?: {
+            len?: number;
+            height?: number;
+            clear: () => void;
+            _?: Record<string, { cells?: Record<string, XSpreadsheetCell> }>;
+          };
+          selector?: {
+            ri: number;
+            ci: number;
+            range: CellRange;
+            set: (ri: number, ci: number, u?: boolean) => void;
+            setIndexes?: (r: number, c: number) => void;
+          };
+        };
+        getTableOffset?: () => { height: number; width: number };
+        clearClipboard?: () => void;
+        colResizer?: { hide?: () => void; cRect?: { ci?: number } };
+        trigger?: (ev: string, ...args: unknown[]) => void;
+        toolbar?: { reset?: () => void };
+        verticalScrollbar?: {
+          scroll?: () => { top: number };
+          move?: (pos: { top: number }) => void;
+        };
+        horizontalScrollbar?: {
+          scroll?: () => { left: number };
+          move?: (pos: { left: number }) => void;
+        };
+        focusing?: boolean;
+      };
+
+      if (sheetInstance.table && typeof sheetInstance.table.render === "function") {
         const origTableRender = sheetInstance.table.render.bind(sheetInstance.table);
         sheetInstance.table.render = function () {
           try {
+            frameEvalCacheRef.current.clear();
             origTableRender();
             if (formulaRefSessionRef.current.refRange) {
               updateRefHighlight(formulaRefSessionRef.current.refRange);
+            }
+            const sx = s.sheet?.data?.scroll?.x ?? 0;
+            const sy = s.sheet?.data?.scroll?.y ?? 0;
+            if (sx !== lastScrollX || sy !== lastScrollY) {
+              lastScrollX = sx;
+              lastScrollY = sy;
+              setScrollVersion((v) => v + 1);
             }
           } catch (err) {
             console.warn("Spreadsheet canvas table render error caught safely:", err);
@@ -346,19 +833,18 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         };
       }
 
-      // Load initial data on mount only (normalized for merges)
+      // Load initial data on mount only
       try {
         const normalizedInitial = normalizeSpreadsheetData(initialDataRef.current);
         s.loadData(normalizedInitial);
+        prevSheetNamesRef.current = normalizedInitial.map((sh) => sh.name);
+        setActiveSheetNameState(normalizedInitial[0]?.name || "Sheet1");
       } catch (err) {
         console.error("Failed to load initial data in spreadsheet grid:", err);
       }
 
-      // Intercept toolbar printer action to trigger unified PrintDialog
-      if (sheetInstance?.print) {
-        sheetInstance.print.preview = () => {
-          onPrintRequestRef.current?.();
-        };
+      if (sheetInstance.print) {
+        sheetInstance.print.preview = () => onPrintRequestRef.current?.();
       }
 
       const printBtn = container
@@ -376,27 +862,18 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         );
       }
 
-      // Wrap editor.setCell to guarantee opaque background and initialize formula session
-      const editor = (s as any).sheet?.editor;
+      // Wrap editor.setCell & clear for theme-aware opaque editor background & formula session tracking
+      const editor = sheetInstance.editor;
       if (editor && typeof editor.setCell === "function") {
         const origSetCell = editor.setCell.bind(editor);
-        editor.setCell = function (cell: any, validator: any) {
+        editor.setCell = function (cell: unknown, validator: unknown) {
           origSetCell(cell, validator);
-          const sheet = (s as any).sheet;
-          if (sheet?.data?.selector) {
-            const { ri, ci } = sheet.data.selector;
-            const style = sheet.data.getCellStyleOrDefault(ri, ci);
-            const bg = style?.bgcolor || "#ffffff";
-            if (editor.textEl?.el) {
-              editor.textEl.el.style.backgroundColor = bg;
-            }
-            if (editor.areaEl?.el) {
-              editor.areaEl.el.style.backgroundColor = bg;
-            }
-
-            const currentCell = sheet.data.getCell(ri, ci);
+          const data = sheetInstance.data;
+          if (data?.selector) {
+            const { ri, ci } = data.selector;
+            const currentCell = data.getCell(ri, ci);
             const currentCellText = currentCell?.text !== undefined ? String(currentCell.text) : "";
-            const cellFormula = (currentCell as any)?.formula;
+            const cellFormula = currentCell?.formula;
             const currentFullText =
               cellFormula && !currentCellText.startsWith("=")
                 ? `=${cellFormula}`
@@ -418,7 +895,6 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         };
       }
 
-      // Wrap editor.clear to ensure clean state and hide reference highlight
       if (editor && typeof editor.clear === "function") {
         const origClear = editor.clear.bind(editor);
         editor.clear = function () {
@@ -431,36 +907,53 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         };
       }
 
-      // External sync from FormulaBar input
       syncFormulaTextRef.current = (text: string) => {
-        const sheet = (s as any).sheet;
-        if (!sheet?.data || !sheet?.editor) return;
-
+        const data = sheetInstance.data;
+        if (!data || !editor) return;
         const { r, c } = activeCellPosRef.current;
         const session = formulaRefSessionRef.current;
         session.isActive = text.startsWith("=");
         session.targetR = r;
         session.targetC = c;
-        if (!session.hasActiveToken) {
-          session.baseText = text;
-        }
+        if (!session.hasActiveToken) session.baseText = text;
 
         if (text.startsWith("=")) {
           const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
           const isEditing = editorEl && editorEl.style.display !== "none";
-          if (!isEditing) {
-            const sOffset = sheet.data.getRect({ sri: r, sci: c, eri: r, eci: c });
-            const tOffset = sheet.getTableOffset();
+          if (!isEditing && data.getRect && sheetInstance.getTableOffset) {
+            const sOffset = data.getRect({ sri: r, sci: c, eri: r, eci: c });
+            const tOffset = sheetInstance.getTableOffset();
             const sPosition = sOffset.top > tOffset.height / 2 ? "bottom" : "top";
-            sheet.editor.setOffset(sOffset, sPosition);
-            const cell = sheet.data.getCell(r, c) || sheet.data.getSelectedCell();
-            sheet.editor.setCell(cell, sheet.data.getSelectedValidator());
+            editor.setOffset?.(sOffset, sPosition);
+            const cell = data.getCell(r, c) || data.getSelectedCell?.();
+            editor.setCell?.(cell, data.getSelectedValidator?.());
           }
-          sheet.editor.setText(text);
+          editor.setText?.(text);
         }
       };
 
-      // Listen to keystrokes in editor textarea to track operators and argument boundaries
+      jumpToCellCoordRef.current = (coord: string) => {
+        const cleaned = coord.trim().toUpperCase().replace(/\$/g, "");
+        if (!/^[A-Z]{1,3}\d{1,7}$/.test(cleaned)) return false;
+        try {
+          const { r, c } = XLSX.utils.decode_cell(cleaned);
+          const data = sheetInstance.data;
+          if (!data || r < 0 || c < 0) return false;
+          data.selector?.set(r, c);
+          sheetInstance.selector?.set(r, c);
+          activeCellPosRef.current = { r, c };
+          selectedRangeRef.current = { sri: r, sci: c, eri: r, eci: c };
+          s.reRender();
+          const cell = data.getCell(r, c);
+          const text = cell?.text !== undefined ? String(cell.text) : "";
+          onActiveCellChangeRef.current(cleaned, text, r, c);
+          onSelectionStatsChangeRef.current(null);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
       const handleEditorTextareaInput = () => {
         const currentText = editor?.inputText || "";
         const session = formulaRefSessionRef.current;
@@ -482,13 +975,12 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
 
       editor?.textEl?.el?.addEventListener("input", handleEditorTextareaInput);
 
-      // Wrap selector.set so keyboard arrow navigation into merged cells targets the top-left cell
-      const selector = (s as any).sheet?.selector;
+      // Wrap selector.set so keyboard navigation into merged cells targets top-left cell
+      const selector = sheetInstance.selector;
       if (selector && typeof selector.set === "function") {
         const origSelectorSet = selector.set.bind(selector);
         selector.set = function (ri: number, ci: number, indexesUpdated = true) {
-          const sheet = (s as any).sheet;
-          const merge = sheet?.data?.merges?.getFirstIncludes?.(ri, ci);
+          const merge = sheetInstance.data?.merges?.getFirstIncludes?.(ri, ci);
           if (merge) {
             origSelectorSet(merge.sri, merge.sci, indexesUpdated);
             return;
@@ -497,10 +989,10 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         };
       }
 
-      // Top-left "Select All" button (corner above row 1, left of column A)
+      // Top-left "Select All" button (token-styled for Light & Dark modes)
       const sheetEl = container.querySelector(".x-spreadsheet-sheet") as HTMLElement | null;
-      const indexWidth = (s as any).sheet?.data?.cols?.indexWidth || 60;
-      const rowHeight = (s as any).sheet?.data?.rows?.height || 26;
+      const indexWidth = sheetInstance.data?.cols?.indexWidth || 60;
+      const rowHeight = sheetInstance.data?.rows?.height || 26;
 
       const selectAllBtn = document.createElement("button");
       selectAllBtn.type = "button";
@@ -514,9 +1006,9 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         width: `${indexWidth}px`,
         height: `${rowHeight}px`,
         zIndex: "12",
-        backgroundColor: "#f4f5f8",
-        borderRight: "1px solid #e6e6e6",
-        borderBottom: "1px solid #e6e6e6",
+        backgroundColor: "var(--surface)",
+        borderRight: "1px solid var(--line)",
+        borderBottom: "1px solid var(--line)",
         borderTop: "none",
         borderLeft: "none",
         cursor: "pointer",
@@ -525,108 +1017,92 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         justifyContent: "flex-end",
         padding: "0 4px 4px 0",
         outline: "none",
-        transition: "background-color 0.15s ease, border-color 0.15s ease",
       });
-
       selectAllBtn.innerHTML = `
         <svg width="8" height="8" viewBox="0 0 8 8" fill="none" xmlns="http://www.w3.org/2000/svg" style="pointer-events: none;">
-          <polygon points="8,0 8,8 0,8" fill="#94a3b8" />
+          <polygon points="8,0 8,8 0,8" fill="var(--muted)" />
         </svg>
       `;
 
       const updateSelectAllBtnVisual = () => {
         const poly = selectAllBtn.querySelector("polygon");
         if (isAllSelectedRef.current) {
-          selectAllBtn.style.backgroundColor = "#dbeafe";
-          selectAllBtn.style.borderRightColor = "#93c5fd";
-          selectAllBtn.style.borderBottomColor = "#93c5fd";
-          if (poly) poly.setAttribute("fill", "#2563eb");
+          selectAllBtn.style.backgroundColor = "var(--fill)";
+          if (poly) poly.setAttribute("fill", "var(--accent)");
         } else {
-          selectAllBtn.style.backgroundColor = "#f4f5f8";
-          selectAllBtn.style.borderRightColor = "#e6e6e6";
-          selectAllBtn.style.borderBottomColor = "#e6e6e6";
-          if (poly) poly.setAttribute("fill", "#94a3b8");
+          selectAllBtn.style.backgroundColor = "var(--surface)";
+          if (poly) poly.setAttribute("fill", "var(--muted)");
         }
       };
 
       const updateSelectAllBtnPosition = () => {
-        const iw = (s as any).sheet?.data?.cols?.indexWidth || 60;
-        const rh = (s as any).sheet?.data?.rows?.height || 26;
+        const iw = sheetInstance.data?.cols?.indexWidth || 60;
+        const rh = sheetInstance.data?.rows?.height || 26;
         selectAllBtn.style.width = `${iw}px`;
         selectAllBtn.style.height = `${rh}px`;
       };
 
-      selectAllBtn.addEventListener("mouseenter", () => {
-        if (!isAllSelectedRef.current) {
-          selectAllBtn.style.backgroundColor = "#e2e8f0";
-        }
-      });
-
-      selectAllBtn.addEventListener("mouseleave", () => {
-        if (!isAllSelectedRef.current) {
-          selectAllBtn.style.backgroundColor = "#f4f5f8";
-        }
-      });
-
       const handleSelectAll = () => {
-        const sheet = (s as any).sheet;
-        if (!sheet?.data || !sheet?.selector) return;
-        const { data, selector, table, toolbar } = sheet;
-
-        selector.set(-1, -1);
-        sheet.trigger("cells-selected", data.getCell(0, 0), selector.range);
-        toolbar?.reset?.();
-        table.render();
+        const data = sheetInstance.data;
+        if (!data || !sheetInstance.selector) return;
+        sheetInstance.selector.set(-1, -1);
+        sheetInstance.trigger?.("cells-selected", data.getCell(0, 0), data.selector?.range);
+        sheetInstance.toolbar?.reset?.();
+        sheetInstance.table?.render();
 
         isAllSelectedRef.current = true;
         updateSelectAllBtnVisual();
-
-        selectedRangeRef.current = {
-          sri: 0,
-          sci: 0,
-          eri: data.rows.len - 1,
-          eci: data.cols.len - 1,
-        };
+        const maxR = (data.rows?.len || 100) - 1;
+        const maxC = (data.cols?.len || 26) - 1;
+        selectedRangeRef.current = { sri: 0, sci: 0, eri: maxR, eci: maxC };
 
         const startCoord = XLSX.utils.encode_cell({ r: 0, c: 0 });
-        const endCoord = XLSX.utils.encode_cell({ r: data.rows.len - 1, c: data.cols.len - 1 });
-        const rangeCoord = `${startCoord}:${endCoord}`;
+        const endCoord = XLSX.utils.encode_cell({ r: maxR, c: maxC });
         const firstCell = data.getCell(0, 0);
         const text = firstCell?.text !== undefined ? String(firstCell.text) : "";
-        onActiveCellChangeRef.current(rangeCoord, text, 0, 0);
+        onActiveCellChangeRef.current(`${startCoord}:${endCoord}`, text, 0, 0);
       };
 
       selectAllBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         handleSelectAll();
       });
-
       sheetEl?.appendChild(selectAllBtn);
 
-      // Auto-fit helper implementations
+      // Autofit helpers passing full workbook sheets for cross-sheet formulas
       const autofitColumnIndex = (colIndex: number) => {
-        const sheet = (s as any).sheet;
-        if (!sheet?.data) return;
-        const newWidth = calculateAutofitColumnWidth(sheet.data, colIndex);
-        sheet.data.changeData(() => {
-          sheet.data.cols.setWidth(colIndex, newWidth);
+        const data = sheetInstance.data;
+        if (!data) return;
+        const activeIdx = getActiveSheetIndexFromInstance(s);
+        const newWidth = calculateAutofitColumnWidth(data, colIndex, {
+          sheets: s.getData(),
+          sheetIndex: activeIdx,
         });
-        sheet.reload();
-        sheet.colResizer?.hide();
+        data.changeData?.(() => {
+          data.cols?.setWidth?.(colIndex, newWidth);
+        });
+        s.sheet?.reload?.();
+        sheetInstance.colResizer?.hide?.();
+        onSheetDirtyRef.current?.();
         onDataChangeRef.current(s.getData());
       };
 
       const autofitAllColumns = () => {
-        const sheet = (s as any).sheet;
-        if (!sheet?.data) return;
-        const colWidths = calculateAutofitAllColumns(sheet.data);
-        sheet.data.changeData(() => {
+        const data = sheetInstance.data;
+        if (!data) return;
+        const activeIdx = getActiveSheetIndexFromInstance(s);
+        const colWidths = calculateAutofitAllColumns(data, {
+          sheets: s.getData(),
+          sheetIndex: activeIdx,
+        });
+        data.changeData?.(() => {
           for (const [ci, width] of colWidths.entries()) {
-            sheet.data.cols.setWidth(ci, width);
+            data.cols?.setWidth?.(ci, width);
           }
         });
-        sheet.reload();
-        sheet.colResizer?.hide();
+        s.sheet?.reload?.();
+        sheetInstance.colResizer?.hide?.();
+        onSheetDirtyRef.current?.();
         onDataChangeRef.current(s.getData());
       };
 
@@ -634,30 +1110,29 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
       autofitColumnRef.current = autofitColumnIndex;
       autofitAllColumnsRef.current = autofitAllColumns;
 
-      // Bind change handler
-      s.change((data: any) => {
-        onDataChangeRef.current(data);
-
-        // Update active cell text if changed
+      // Lightweight dirty ping from s.change (NO s.getData() deep copy per keystroke!)
+      s.change(() => {
+        frameEvalCacheRef.current.clear();
+        onSheetDirtyRef.current?.();
         const { r, c } = activeCellPosRef.current;
-        const currentSheetData = s.cell(r, c);
-        const cellFormula = (currentSheetData as any)?.formula;
-        const cellRawText =
-          currentSheetData?.text !== undefined ? String(currentSheetData.text) : "";
+        const proxy = s.sheet?.data;
+        const currentCell = proxy?.getCell(r, c);
+        const cellFormula = currentCell?.formula;
+        const cellRawText = currentCell?.text !== undefined ? String(currentCell.text) : "";
         const text = cellFormula && !cellRawText.startsWith("=") ? `=${cellFormula}` : cellRawText;
-        const coord = XLSX.utils.encode_cell({ r, c });
-        onActiveCellChangeRef.current(coord, text, r, c);
+        onActiveCellChangeRef.current(XLSX.utils.encode_cell({ r, c }), text, r, c);
       });
 
-      // Bind cell selected
-      s.on("cell-selected", (cell: any, ri: number, ci: number) => {
+      // Cell selected
+      s.on("cell-selected", (cell, ri, ci) => {
         isAllSelectedRef.current = false;
+        setSelectedOverlayId(null);
         updateSelectAllBtnVisual();
-        const sheet = (s as any).sheet;
-        const merge = sheet?.data?.merges?.getFirstIncludes?.(ri, ci);
+        const data = sheetInstance.data;
+        const merge = data?.merges?.getFirstIncludes?.(ri, ci);
         const targetR = merge ? merge.sri : ri;
         const targetC = merge ? merge.sci : ci;
-        const targetCell = sheet?.data?.getCell?.(targetR, targetC) || cell;
+        const targetCell = data?.getCell?.(targetR, targetC) || cell || undefined;
         activeCellPosRef.current = { r: targetR, c: targetC };
         selectedRangeRef.current = merge
           ? { sri: merge.sri, sci: merge.sci, eri: merge.eri, eci: merge.eci }
@@ -665,7 +1140,7 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         const coord = merge
           ? `${XLSX.utils.encode_cell({ r: merge.sri, c: merge.sci })}:${XLSX.utils.encode_cell({ r: merge.eri, c: merge.eci })}`
           : XLSX.utils.encode_cell({ r: targetR, c: targetC });
-        const targetFormula = (targetCell as any)?.formula;
+        const targetFormula = targetCell?.formula;
         const targetRawText = targetCell?.text !== undefined ? String(targetCell.text) : "";
         const text =
           targetFormula && !targetRawText.startsWith("=") ? `=${targetFormula}` : targetRawText;
@@ -673,96 +1148,132 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         onSelectionStatsChangeRef.current(null);
       });
 
-      // Bind multiple cells selected for stats
-      s.on("cells-selected", (_cell: any, { sri, sci, eri, eci }: any) => {
-        const totalRows = (s as any).sheet?.data?.rows?.len || 100;
-        const totalCols = (s as any).sheet?.data?.cols?.len || 26;
+      // Sparse cells-selected stats scan over populated rows (O(populated), <50ms on 5k x 20)
+      s.on("cells-selected", (_cell, range) => {
+        const { sri, sci, eri, eci } = range;
+        const data = sheetInstance.data;
+        const totalRows = data?.rows?.len || 100;
+        const totalCols = data?.cols?.len || 26;
         isAllSelectedRef.current =
           sri === 0 && sci === 0 && eri >= totalRows - 1 && eci >= totalCols - 1;
         updateSelectAllBtnVisual();
-
         selectedRangeRef.current = { sri, sci, eri, eci };
 
         const startCoord = XLSX.utils.encode_cell({ r: sri, c: sci });
         const endCoord = XLSX.utils.encode_cell({ r: eri, c: eci });
         const rangeCoord = startCoord === endCoord ? startCoord : `${startCoord}:${endCoord}`;
 
-        const activeCell = s.cell(sri, sci);
-        const activeFormula = (activeCell as any)?.formula;
+        const activeCell = data?.getCell(sri, sci);
+        const activeFormula = activeCell?.formula;
         const activeRawText = activeCell?.text !== undefined ? String(activeCell.text) : "";
         const text =
           activeFormula && !activeRawText.startsWith("=") ? `=${activeFormula}` : activeRawText;
         onActiveCellChangeRef.current(rangeCoord, text, sri, sci);
 
-        // Calculate selection stats
-        let count = 0;
+        const totalSelectedCount = (eri - sri + 1) * (eci - sci + 1);
+        if (totalSelectedCount <= 1) {
+          onSelectionStatsChangeRef.current(null);
+          return;
+        }
+
+        const rawRows = data?.rows?._;
         let numericCount = 0;
         let sum = 0;
         let min = Infinity;
         let max = -Infinity;
+        const evalCache = frameEvalCacheRef.current;
+        const proxies = s.datas || [];
+        const activeIdx = getActiveSheetIndexFromInstance(s);
 
-        for (let r = sri; r <= eri; r++) {
-          for (let c = sci; c <= eci; c++) {
-            count++;
-            const cObj = s.cell(r, c);
-            if (cObj && cObj.text !== undefined && cObj.text !== "") {
-              const val = Number(cObj.text);
-              if (!isNaN(val)) {
-                numericCount++;
-                sum += val;
-                if (val < min) min = val;
-                if (val > max) max = val;
-              }
+        const inspectCell = (cObj: XSpreadsheetCell | undefined) => {
+          if (!cObj) return;
+          const raw = cObj.text !== undefined && cObj.text !== null ? String(cObj.text) : "";
+          if (raw === "") return;
+          let num = NaN;
+          if (raw.startsWith("=")) {
+            const evaluated = evaluateWorkbookFormula(
+              raw,
+              proxies.map((p) => ({ name: p.name, getCell: (r, c) => p.getCell(r, c) })),
+              activeIdx,
+              evalCache,
+            );
+            if (typeof evaluated === "number") num = evaluated;
+          } else {
+            const parsed = Number(raw);
+            if (Number.isFinite(parsed)) num = parsed;
+          }
+          if (Number.isFinite(num)) {
+            numericCount++;
+            sum += num;
+            if (num < min) min = num;
+            if (num > max) max = num;
+          }
+        };
+
+        if (rawRows && typeof rawRows === "object") {
+          for (const rKey of Object.keys(rawRows)) {
+            const r = parseInt(rKey, 10);
+            if (isNaN(r) || r < sri || r > eri) continue;
+            const cells = rawRows[r]?.cells;
+            if (!cells) continue;
+            for (const cKey of Object.keys(cells)) {
+              const c = parseInt(cKey, 10);
+              if (isNaN(c) || c < sci || c > eci) continue;
+              inspectCell(cells[c]);
+            }
+          }
+        } else {
+          for (let r = sri; r <= eri; r++) {
+            for (let c = sci; c <= eci; c++) {
+              inspectCell(data?.getCell(r, c));
             }
           }
         }
 
-        if (count > 1) {
-          onSelectionStatsChangeRef.current({
-            count,
-            numericCount,
-            sum,
-            avg: numericCount > 0 ? sum / numericCount : 0,
-            min: numericCount > 0 ? min : 0,
-            max: numericCount > 0 ? max : 0,
-          });
-        } else {
-          onSelectionStatsChangeRef.current(null);
-        }
+        onSelectionStatsChangeRef.current({
+          count: totalSelectedCount,
+          numericCount,
+          sum,
+          avg: numericCount > 0 ? sum / numericCount : 0,
+          min: numericCount > 0 ? min : 0,
+          max: numericCount > 0 ? max : 0,
+        });
       });
 
-      // Bind cell edited
-      s.on("cell-edited", (text: string, ri: number, ci: number) => {
-        const cell = s.cell(ri, ci);
+      // Cell edited
+      s.on("cell-edited", (text, ri, ci) => {
+        const cell = sheetInstance.data?.getCell(ri, ci);
         if (cell) {
           if (!text.startsWith("=")) {
-            delete (cell as any).formula;
+            delete cell.formula;
           } else if (!isFormulaSupportedByGrid(text)) {
-            (cell as any).formula = text.slice(1);
+            cell.formula = text.slice(1);
           } else {
-            delete (cell as any).formula;
+            delete cell.formula;
           }
         }
+        frameEvalCacheRef.current.clear();
         activeCellPosRef.current = { r: ri, c: ci };
-        const coord = XLSX.utils.encode_cell({ r: ri, c: ci });
-        onActiveCellChangeRef.current(coord, text, ri, ci);
+        onActiveCellChangeRef.current(XLSX.utils.encode_cell({ r: ri, c: ci }), text, ri, ci);
+        onSheetDirtyRef.current?.();
       });
 
-      // Resize observer to adapt spreadsheet canvas
-      const handleResize = () => {
-        updateSelectAllBtnPosition();
-        s.sheet?.reload?.();
-      };
-
+      // RAF-batched ResizeObserver (no duplicate window.resize listener)
+      let resizeRafId: number | null = null;
       const resizeObserver = new ResizeObserver(() => {
-        handleResize();
+        if (resizeRafId !== null) return;
+        resizeRafId = requestAnimationFrame(() => {
+          resizeRafId = null;
+          updateSelectAllBtnPosition();
+          s.sheet?.reload?.();
+        });
       });
-
       resizeObserver.observe(container);
-      window.addEventListener("resize", handleResize);
 
-      // Edge-detection auto-scroll when dragging selection or autofill handle
+      // Edge-detection auto-scroll with cached overlayer rect during drag
       let isDragging = false;
+      let cachedOverlayer: HTMLElement | null = null;
+      let cachedRect: DOMRect | null = null;
       let lastClientX = 0;
       let lastClientY = 0;
       let scrollSpeedX = 0;
@@ -771,6 +1282,8 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
 
       const stopAutoScroll = () => {
         isDragging = false;
+        cachedOverlayer = null;
+        cachedRect = null;
         scrollSpeedX = 0;
         scrollSpeedY = 0;
         if (rafId !== null) {
@@ -781,17 +1294,11 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
 
       const autoScrollTick = () => {
         if (!isDragging) return;
-        const overlayer = container.querySelector(".x-spreadsheet-overlayer") as HTMLElement | null;
-        const vs = (s.sheet as any)?.verticalScrollbar;
-        const hs = (s.sheet as any)?.horizontalScrollbar;
+        const vs = sheetInstance.verticalScrollbar;
+        const hs = sheetInstance.horizontalScrollbar;
         let didScroll = false;
 
-        if (
-          scrollSpeedY !== 0 &&
-          vs &&
-          typeof vs.scroll === "function" &&
-          typeof vs.move === "function"
-        ) {
+        if (scrollSpeedY !== 0 && vs?.scroll && vs?.move) {
           const { top } = vs.scroll();
           const newTop = Math.max(0, top + scrollSpeedY);
           if (newTop !== top) {
@@ -799,13 +1306,7 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
             didScroll = true;
           }
         }
-
-        if (
-          scrollSpeedX !== 0 &&
-          hs &&
-          typeof hs.scroll === "function" &&
-          typeof hs.move === "function"
-        ) {
+        if (scrollSpeedX !== 0 && hs?.scroll && hs?.move) {
           const { left } = hs.scroll();
           const newLeft = Math.max(0, left + scrollSpeedX);
           if (newLeft !== left) {
@@ -813,9 +1314,8 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
             didScroll = true;
           }
         }
-
-        if (didScroll && overlayer) {
-          overlayer.dispatchEvent(
+        if (didScroll && cachedOverlayer) {
+          cachedOverlayer.dispatchEvent(
             new MouseEvent("mousemove", {
               bubbles: true,
               cancelable: true,
@@ -825,7 +1325,6 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
             }),
           );
         }
-
         if (isDragging && (scrollSpeedX !== 0 || scrollSpeedY !== 0)) {
           rafId = requestAnimationFrame(autoScrollTick);
         } else {
@@ -838,186 +1337,100 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
           if (isDragging) stopAutoScroll();
           return;
         }
-
         lastClientX = e.clientX;
         lastClientY = e.clientY;
-
-        const overlayer = container.querySelector(".x-spreadsheet-overlayer") as HTMLElement | null;
-        if (!overlayer) return;
-
-        const rect = overlayer.getBoundingClientRect();
-        const EDGE_THRESHOLD = 36;
-        let newSpeedX = 0;
-        let newSpeedY = 0;
-
-        if (e.clientY > rect.bottom - EDGE_THRESHOLD) {
-          const dist = Math.max(1, e.clientY - (rect.bottom - EDGE_THRESHOLD));
-          newSpeedY = Math.min(30, Math.max(5, Math.round(dist * 0.6)));
-        } else if (e.clientY < rect.top + EDGE_THRESHOLD) {
-          const dist = Math.max(1, rect.top + EDGE_THRESHOLD - e.clientY);
-          newSpeedY = -Math.min(30, Math.max(5, Math.round(dist * 0.6)));
-        }
-
-        if (e.clientX > rect.right - EDGE_THRESHOLD) {
-          const dist = Math.max(1, e.clientX - (rect.right - EDGE_THRESHOLD));
-          newSpeedX = Math.min(35, Math.max(5, Math.round(dist * 0.6)));
-        } else if (e.clientX < rect.left + EDGE_THRESHOLD) {
-          const dist = Math.max(1, rect.left + EDGE_THRESHOLD - e.clientX);
-          newSpeedX = -Math.min(35, Math.max(5, Math.round(dist * 0.6)));
-        }
-
-        scrollSpeedX = newSpeedX;
-        scrollSpeedY = newSpeedY;
-
+        const rect = cachedRect;
+        if (!rect) return;
+        const EDGE = 36;
+        scrollSpeedY =
+          e.clientY > rect.bottom - EDGE
+            ? Math.min(30, Math.max(5, Math.round((e.clientY - (rect.bottom - EDGE)) * 0.6)))
+            : e.clientY < rect.top + EDGE
+              ? -Math.min(30, Math.max(5, Math.round((rect.top + EDGE - e.clientY) * 0.6)))
+              : 0;
+        scrollSpeedX =
+          e.clientX > rect.right - EDGE
+            ? Math.min(35, Math.max(5, Math.round((e.clientX - (rect.right - EDGE)) * 0.6)))
+            : e.clientX < rect.left + EDGE
+              ? -Math.min(35, Math.max(5, Math.round((rect.left + EDGE - e.clientX) * 0.6)))
+              : 0;
         if ((scrollSpeedX !== 0 || scrollSpeedY !== 0) && rafId === null) {
           rafId = requestAnimationFrame(autoScrollTick);
         }
-      };
-
-      const handleWindowMouseUp = () => {
-        stopAutoScroll();
       };
 
       const handleContainerMouseDown = (e: MouseEvent) => {
         if (e.buttons !== 1) return;
         const target = e.target as HTMLElement | null;
         if (!target) return;
-
-        // Check if drag started on overlayer, autofill handle, or table cell
-        const isCanvasArea =
+        if (
           target.closest(".x-spreadsheet-overlayer") ||
           target.closest(".x-spreadsheet-table") ||
           target.classList.contains("x-spreadsheet-selector-corner") ||
-          target.closest(".x-spreadsheet-selector");
-
-        if (isCanvasArea) {
+          target.closest(".x-spreadsheet-selector")
+        ) {
           isDragging = true;
+          cachedOverlayer = container.querySelector(
+            ".x-spreadsheet-overlayer",
+          ) as HTMLElement | null;
+          cachedRect = cachedOverlayer?.getBoundingClientRect() ?? null;
           lastClientX = e.clientX;
           lastClientY = e.clientY;
         }
       };
 
-      // Detect column border index for auto-fit interactions
+      // Deduplicated column border double-click autofit (single dblclick listener)
       const getColumnBorderIndex = (evt: MouseEvent): number | null => {
-        const sheet = (s as any).sheet;
-        if (!sheet?.data) return null;
+        const data = sheetInstance.data;
+        if (!data) return null;
         const target = evt.target as HTMLElement | null;
-
-        // 1. Direct hit on colResizer hover or line element
         if (target?.closest(".x-spreadsheet-resizer.vertical")) {
-          const ci = sheet.colResizer?.cRect?.ci;
+          const ci = sheetInstance.colResizer?.cRect?.ci;
           if (typeof ci === "number" && ci >= 0) return ci;
         }
-
-        // 2. Hit on overlayer in the column header row
         const overlayer = container.querySelector(".x-spreadsheet-overlayer") as HTMLElement | null;
         if (overlayer && (target === overlayer || overlayer.contains(target))) {
           const rect = overlayer.getBoundingClientRect();
           const offsetX = evt.clientX - rect.left;
           const offsetY = evt.clientY - rect.top;
-          const rowHeight = sheet.data.rows?.height || 26;
-          if (offsetY >= 0 && offsetY <= rowHeight) {
-            const cRect = sheet.data.getCellRectByXY(offsetX, offsetY);
+          const rh = data.rows?.height || 26;
+          if (offsetY >= 0 && offsetY <= rh && data.getCellRectByXY) {
+            const cRect = data.getCellRectByXY(offsetX, offsetY);
             if (cRect.ri === -1 && cRect.ci >= 0) {
-              // Right edge of column cRect.ci (within 7px)
-              const rightEdge = cRect.left + cRect.width;
-              if (Math.abs(offsetX - rightEdge) <= 7) {
-                return cRect.ci;
-              }
-              // Left edge of column cRect.ci (within 5px) = right edge of column cRect.ci - 1
-              if (cRect.ci > 0 && Math.abs(offsetX - cRect.left) <= 5) {
-                return cRect.ci - 1;
-              }
+              if (Math.abs(offsetX - (cRect.left + cRect.width)) <= 7) return cRect.ci;
+              if (cRect.ci > 0 && Math.abs(offsetX - cRect.left) <= 5) return cRect.ci - 1;
             }
           }
         }
-
         return null;
-      };
-
-      let borderMouseDownTime = 0;
-      let borderMouseDownX = 0;
-      let borderMouseDownY = 0;
-      let borderTargetCol: number | null = null;
-      let lastBorderClickTime = 0;
-      let lastBorderClickCol: number | null = null;
-
-      const handleBorderMouseDown = (e: MouseEvent) => {
-        if (e.button !== 0) return;
-        const colIndex = getColumnBorderIndex(e);
-        if (colIndex !== null) {
-          borderMouseDownTime = Date.now();
-          borderMouseDownX = e.clientX;
-          borderMouseDownY = e.clientY;
-          borderTargetCol = colIndex;
-        } else {
-          borderTargetCol = null;
-        }
-      };
-
-      const handleBorderMouseUp = (e: MouseEvent) => {
-        if (borderTargetCol === null) return;
-        const colIndex = borderTargetCol;
-        borderTargetCol = null;
-
-        const duration = Date.now() - borderMouseDownTime;
-        const dist = Math.hypot(e.clientX - borderMouseDownX, e.clientY - borderMouseDownY);
-
-        // Discard drag gestures (manual column width resize)
-        if (duration > 400 || dist > 4) return;
-
-        const now = Date.now();
-        const isDoubleClick = now - lastBorderClickTime < 450 && lastBorderClickCol === colIndex;
-
-        lastBorderClickTime = now;
-        lastBorderClickCol = colIndex;
-
-        if (isAllSelectedRef.current) {
-          // When all cells are selected: either a single click or double click resizes all columns
-          autofitAllColumns();
-        } else if (isDoubleClick) {
-          // Double clicking on a column's right border resizes that column
-          autofitColumnIndex(colIndex);
-        }
       };
 
       const handleBorderDblClick = (e: MouseEvent) => {
         if (e.button !== 0) return;
         const colIndex = getColumnBorderIndex(e);
-        if (colIndex !== null) {
-          if (isAllSelectedRef.current) {
-            autofitAllColumns();
-          } else {
-            autofitColumnIndex(colIndex);
-          }
+        if (colIndex === null) return;
+        if (isAllSelectedRef.current) {
+          autofitAllColumns();
+        } else {
+          autofitColumnIndex(colIndex);
         }
       };
 
-      container.addEventListener("mousedown", handleBorderMouseDown, true);
-      window.addEventListener("mouseup", handleBorderMouseUp, true);
       container.addEventListener("dblclick", handleBorderDblClick, true);
-
       container.addEventListener("mousedown", handleContainerMouseDown);
       window.addEventListener("mousemove", handleWindowMouseMove);
-      window.addEventListener("mouseup", handleWindowMouseUp);
+      window.addEventListener("mouseup", stopAutoScroll);
 
-      // Formula Reference Point-and-Click Interception
+      // Formula Reference Point-and-Click & pixel-deduplicated drag
+      let cleanupActiveDrag: (() => void) | null = null;
+
       const handleFormulaCaptureMouseDown = (e: MouseEvent) => {
-        if (e.button !== 0) return;
-        if (document.querySelector("dialog[open]")) return;
-
-        const sheet = (s as any).sheet;
-        if (!sheet?.data || !sheet?.editor) return;
-
+        if (e.button !== 0 || document.querySelector("dialog[open]")) return;
+        const data = sheetInstance.data;
+        if (!data || !editor) return;
         const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
-        const isEditorVisible = editorEl && editorEl.style.display !== "none";
-
-        // Allow clicking inside editor textarea itself for cursor placement / selection
-        if (editorEl && editorEl.contains(e.target as Node)) {
-          return;
-        }
-
-        // Allow clicking toolbar, bottombar, scrollbars, and resizers
+        const isEditorVisible = Boolean(editorEl && editorEl.style.display !== "none");
+        if (editorEl && editorEl.contains(e.target as Node)) return;
         const target = e.target as HTMLElement | null;
         if (
           target?.closest(
@@ -1026,156 +1439,93 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         ) {
           return;
         }
-
         const session = formulaRefSessionRef.current;
-        const currentText = sheet.editor.inputText || "";
-
+        const currentText = editor.inputText || "";
         const isEditingFormula =
           (isEditorVisible && currentText.startsWith("=")) || session.isActive;
-        if (!isEditingFormula) {
-          return;
-        }
-
-        // Check if formula is awaiting an operand or replacing active reference token
-        const awaiting = isFormulaAwaitingOperand(currentText);
-        if (!awaiting && !session.hasActiveToken) {
-          return;
-        }
+        if (!isEditingFormula) return;
+        if (!isFormulaAwaitingOperand(currentText) && !session.hasActiveToken) return;
 
         const overlayer = container.querySelector(".x-spreadsheet-overlayer") as HTMLElement | null;
-        if (!overlayer) return;
-
+        if (!overlayer || !data.getCellRectByXY) return;
         const rect = overlayer.getBoundingClientRect();
         const offsetX = e.clientX - rect.left;
         const offsetY = e.clientY - rect.top;
-
-        const rowHeight = sheet.data.rows?.height || 26;
-        const indexWidth = sheet.data.cols?.indexWidth || 60;
-
-        // Ignore clicks on header areas
-        if (offsetY <= rowHeight || offsetX <= indexWidth) {
+        if (offsetY <= (data.rows?.height || 26) || offsetX <= (data.cols?.indexWidth || 60))
           return;
-        }
-
-        const cellRect = sheet.data.getCellRectByXY(offsetX, offsetY);
+        const cellRect = data.getCellRectByXY(offsetX, offsetY);
         const { ri, ci } = cellRect;
-        if (ri < 0 || ci < 0) return;
+        if (ri < 0 || ci < 0 || (ri === session.targetR && ci === session.targetC)) return;
 
-        // If clicking the cell currently being edited, allow focus without self-referencing
-        if (ri === session.targetR && ci === session.targetC) {
-          return;
-        }
-
-        // Intercept event to prevent editor.clear() and keep target cell active!
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
 
-        // Ensure editor is visible on target cell
-        if (!isEditorVisible && sheet.data) {
-          const sOffset = sheet.data.getRect({
+        if (!isEditorVisible && data.getRect && sheetInstance.getTableOffset) {
+          const sOffset = data.getRect({
             sri: session.targetR,
             sci: session.targetC,
             eri: session.targetR,
             eci: session.targetC,
           });
-          const tOffset = sheet.getTableOffset();
-          const sPosition = sOffset.top > tOffset.height / 2 ? "bottom" : "top";
-          sheet.editor.setOffset(sOffset, sPosition);
-          const cell =
-            sheet.data.getCell(session.targetR, session.targetC) || sheet.data.getSelectedCell();
-          sheet.editor.setCell(cell, sheet.data.getSelectedValidator());
+          const tOffset = sheetInstance.getTableOffset();
+          editor.setOffset?.(sOffset, sOffset.top > tOffset.height / 2 ? "bottom" : "top");
+          const cell = data.getCell(session.targetR, session.targetC) || data.getSelectedCell?.();
+          editor.setCell?.(cell, data.getSelectedValidator?.());
         }
 
-        const merge = sheet.data.merges?.getFirstIncludes?.(ri, ci);
+        const merge = data.merges?.getFirstIncludes?.(ri, ci);
         const sri = merge ? merge.sri : ri;
         const sci = merge ? merge.sci : ci;
         const eri = merge ? merge.eri : ri;
         const eci = merge ? merge.eci : ci;
+        const targetCoord = XLSX.utils.encode_cell({ r: session.targetR, c: session.targetC });
 
-        // Shift+Click range extension: if user previously selected a reference and now shift-clicks
-        if (e.shiftKey && session.hasActiveToken && session.refRange) {
-          const anchor = session.dragAnchor || {
-            ri: session.refRange.sri,
-            ci: session.refRange.sci,
-          };
-          const curSri = Math.min(anchor.ri, sri);
-          const curSci = Math.min(anchor.ci, sci);
-          const curEri = Math.max(anchor.ri, eri);
-          const curEci = Math.max(anchor.ci, eci);
-
-          const rangeCoord =
-            curSri === curEri && curSci === curEci
-              ? XLSX.utils.encode_cell({ r: curSri, c: curSci })
-              : `${XLSX.utils.encode_cell({ r: curSri, c: curSci })}:${XLSX.utils.encode_cell({ r: curEri, c: curEci })}`;
-
-          const updatedFormula = session.baseText + rangeCoord;
-          sheet.editor.setText(updatedFormula);
-
-          session.refRange = { sri: curSri, sci: curSci, eri: curEri, eci: curEci };
-          updateRefHighlight(session.refRange);
-
-          const targetCoord = XLSX.utils.encode_cell({ r: session.targetR, c: session.targetC });
-          onActiveCellChangeRef.current(
-            targetCoord,
-            updatedFormula,
-            session.targetR,
-            session.targetC,
-          );
-          return;
-        }
-
-        if (!session.hasActiveToken) {
-          session.baseText = currentText;
-        }
-
+        if (!session.hasActiveToken) session.baseText = currentText;
         const refCoord =
           sri === eri && sci === eci
             ? XLSX.utils.encode_cell({ r: sri, c: sci })
             : `${XLSX.utils.encode_cell({ r: sri, c: sci })}:${XLSX.utils.encode_cell({ r: eri, c: eci })}`;
-
         const newFormula = session.baseText + refCoord;
-        sheet.editor.setText(newFormula);
-
+        editor.setText?.(newFormula);
         session.hasActiveToken = true;
         session.refRange = { sri, sci, eri, eci };
         session.dragAnchor = { ri, ci };
         session.isDraggingRange = true;
-
-        updateRefHighlight({ sri, sci, eri, eci });
-
-        const targetCoord = XLSX.utils.encode_cell({ r: session.targetR, c: session.targetC });
+        updateRefHighlight(session.refRange);
         onActiveCellChangeRef.current(targetCoord, newFormula, session.targetR, session.targetC);
+
+        let lastRi = ri;
+        let lastCi = ci;
 
         const handleDragMouseMove = (moveEvt: MouseEvent) => {
           if (!session.isDraggingRange || moveEvt.buttons !== 1) {
             handleDragMouseUp();
             return;
           }
-          const moveOffsetX = moveEvt.clientX - rect.left;
-          const moveOffsetY = moveEvt.clientY - rect.top;
-          const curCellRect = sheet.data.getCellRectByXY(moveOffsetX, moveOffsetY);
-          if (curCellRect.ri < 0 || curCellRect.ci < 0) return;
+          const curRect = data.getCellRectByXY?.(
+            moveEvt.clientX - rect.left,
+            moveEvt.clientY - rect.top,
+          );
+          if (!curRect || curRect.ri < 0 || curRect.ci < 0) return;
+          if (curRect.ri === lastRi && curRect.ci === lastCi) return;
+          lastRi = curRect.ri;
+          lastCi = curRect.ci;
 
           const anchor = session.dragAnchor;
           if (!anchor) return;
-
-          const curSri = Math.min(anchor.ri, curCellRect.ri);
-          const curSci = Math.min(anchor.ci, curCellRect.ci);
-          const curEri = Math.max(anchor.ri, curCellRect.ri);
-          const curEci = Math.max(anchor.ci, curCellRect.ci);
-
+          const curSri = Math.min(anchor.ri, curRect.ri);
+          const curSci = Math.min(anchor.ci, curRect.ci);
+          const curEri = Math.max(anchor.ri, curRect.ri);
+          const curEci = Math.max(anchor.ci, curRect.ci);
           const rangeCoord =
             curSri === curEri && curSci === curEci
               ? XLSX.utils.encode_cell({ r: curSri, c: curSci })
               : `${XLSX.utils.encode_cell({ r: curSri, c: curSci })}:${XLSX.utils.encode_cell({ r: curEri, c: curEci })}`;
-
           const updatedFormula = session.baseText + rangeCoord;
-          sheet.editor.setText(updatedFormula);
-
+          editor.setText?.(updatedFormula);
           session.refRange = { sri: curSri, sci: curSci, eri: curEri, eci: curEci };
           updateRefHighlight(session.refRange);
-
           onActiveCellChangeRef.current(
             targetCoord,
             updatedFormula,
@@ -1188,36 +1538,26 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
           session.isDraggingRange = false;
           window.removeEventListener("mousemove", handleDragMouseMove, true);
           window.removeEventListener("mouseup", handleDragMouseUp, true);
-
-          if (sheet.editor?.textEl?.el) {
-            sheet.editor.textEl.el.focus();
-          }
+          cleanupActiveDrag = null;
+          editor.textEl?.el?.focus();
         };
 
+        cleanupActiveDrag = handleDragMouseUp;
         window.addEventListener("mousemove", handleDragMouseMove, true);
         window.addEventListener("mouseup", handleDragMouseUp, true);
       };
 
       const handleFormulaKeyDownCapture = (e: KeyboardEvent) => {
-        if (e.isComposing) return;
-        if (document.querySelector("dialog[open]")) return;
-
-        const sheet = (s as any).sheet;
-        const ed = sheet?.editor;
+        if (e.isComposing || document.querySelector("dialog[open]")) return;
         const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
-        const isEditing = editorEl && editorEl.style.display !== "none";
-
-        if (!isEditing || !ed) return;
-
-        const currentText = ed.inputText || "";
+        if (!editorEl || editorEl.style.display === "none" || !editor) return;
+        const currentText = editor.inputText || "";
         const session = formulaRefSessionRef.current;
 
         if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.altKey && !e.metaKey) {
           if (currentText.startsWith("=")) {
             const closed = autoCloseParentheses(currentText);
-            if (closed !== currentText) {
-              ed.setText(closed);
-            }
+            if (closed !== currentText) editor.setText?.(closed);
             hideRefHighlight();
             session.isActive = false;
             session.hasActiveToken = false;
@@ -1230,16 +1570,12 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
           session.isActive = false;
           session.hasActiveToken = false;
           session.refRange = null;
-          ed.setText(session.originalText);
-          ed.clear();
-          sheet.table?.render?.();
+          editor.setText?.(session.originalText);
+          editor.clear?.();
+          sheetInstance.table?.render?.();
         }
       };
 
-      container.addEventListener("mousedown", handleFormulaCaptureMouseDown, true);
-      window.addEventListener("keydown", handleFormulaKeyDownCapture, true);
-
-      // Instant cell editing when Enter is pressed on a selected cell
       const handleGridKeyDown = (e: KeyboardEvent) => {
         if (
           e.key !== "Enter" ||
@@ -1247,91 +1583,99 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
           e.ctrlKey ||
           e.altKey ||
           e.metaKey ||
-          e.isComposing
+          e.isComposing ||
+          document.querySelector("dialog[open]")
         ) {
           return;
         }
-
-        // Do not intercept if any modal dialog is currently open
-        if (document.querySelector("dialog[open]")) return;
-
         const activeEl = document.activeElement;
-        const sheet = (s as any).sheet;
         const isInsideGrid = container.contains(activeEl) || activeEl === document.body;
-        if (!isInsideGrid && !sheet?.focusing) return;
-
-        // If focus is on an input or textarea outside the grid (e.g. FormulaBar, Header filename), do not intercept
+        if (!isInsideGrid && !sheetInstance.focusing) return;
         if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA")) {
           if (!container.contains(activeEl)) return;
         }
-
-        // Check if cell editor is already visible/active
         const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
-        const isEditing = editorEl && editorEl.style.display !== "none";
+        if (editorEl && editorEl.style.display !== "none") return;
 
-        // If user is already editing the cell, allow Enter to commit and advance down
-        if (isEditing) return;
-
-        // If user pressed Enter on a selected cell, enter edit mode instantly
         e.preventDefault();
         e.stopPropagation();
 
-        if (sheet && sheet.editor && sheet.data) {
-          if (sheet.data.settings?.mode === "read") return;
-          const { ri, ci } = sheet.data.selector;
-          const merge = sheet.data.merges?.getFirstIncludes?.(ri, ci);
-          const targetR = merge ? merge.sri : ri;
-          const targetC = merge ? merge.sci : ci;
-
-          // Ensure selector indexes are synced to the top-left of the merge
-          if (merge && (sheet.data.selector.ri !== targetR || sheet.data.selector.ci !== targetC)) {
-            sheet.data.selector.setIndexes(targetR, targetC);
-            if (sheet.selector) sheet.selector.indexes = [targetR, targetC];
-          }
-
-          const sOffset = sheet.data.getSelectedRect();
-          const tOffset = sheet.getTableOffset();
-          const sPosition = sOffset.top > tOffset.height / 2 ? "bottom" : "top";
-          sheet.editor.setOffset(sOffset, sPosition);
-          const cell = sheet.data.getCell(targetR, targetC) || sheet.data.getSelectedCell();
-          sheet.editor.setCell(cell, sheet.data.getSelectedValidator());
-          sheet.clearClipboard?.();
+        const data = sheetInstance.data;
+        if (!editor || !data?.selector || !data.getSelectedRect || !sheetInstance.getTableOffset) {
+          return;
         }
+        const { ri, ci } = data.selector;
+        const merge = data.merges?.getFirstIncludes?.(ri, ci);
+        const targetR = merge ? merge.sri : ri;
+        const targetC = merge ? merge.sci : ci;
+        if (merge && (data.selector.ri !== targetR || data.selector.ci !== targetC)) {
+          data.selector.setIndexes?.(targetR, targetC);
+          if (sheetInstance.selector) sheetInstance.selector.indexes = [targetR, targetC];
+        }
+        const sOffset = data.getSelectedRect();
+        const tOffset = sheetInstance.getTableOffset();
+        editor.setOffset?.(sOffset, sOffset.top > tOffset.height / 2 ? "bottom" : "top");
+        const cell = data.getCell(targetR, targetC) || data.getSelectedCell?.();
+        editor.setCell?.(cell, data.getSelectedValidator?.());
+        sheetInstance.clearClipboard?.();
       };
 
+      container.addEventListener("mousedown", handleFormulaCaptureMouseDown, true);
+      window.addEventListener("keydown", handleFormulaKeyDownCapture, true);
       window.addEventListener("keydown", handleGridKeyDown, true);
 
       return () => {
         cancelled = true;
+        cleanupActiveDrag?.();
         stopAutoScroll();
+        uninstallFormulaHook();
+        hooks?.setCellImageRenderer(null);
+        imageCache.dispose();
+        imageCacheRef.current = null;
+        setOverlayPortalEl(null);
         window.removeEventListener("keydown", handleFormulaKeyDownCapture, true);
         container.removeEventListener("mousedown", handleFormulaCaptureMouseDown, true);
         editor?.textEl?.el?.removeEventListener("input", handleEditorTextareaInput);
-        if (refHighlightEl.parentNode) {
-          refHighlightEl.parentNode.removeChild(refHighlightEl);
-        }
+        if (refHighlightEl.parentNode) refHighlightEl.parentNode.removeChild(refHighlightEl);
         window.removeEventListener("keydown", handleGridKeyDown, true);
-        container.removeEventListener("mousedown", handleBorderMouseDown, true);
-        window.removeEventListener("mouseup", handleBorderMouseUp, true);
         container.removeEventListener("dblclick", handleBorderDblClick, true);
         container.removeEventListener("mousedown", handleContainerMouseDown);
         window.removeEventListener("mousemove", handleWindowMouseMove);
-        window.removeEventListener("mouseup", handleWindowMouseUp);
+        window.removeEventListener("mouseup", stopAutoScroll);
         resizeObserver.disconnect();
-        window.removeEventListener("resize", handleResize);
-        if (container) {
-          container.innerHTML = "";
-        }
+        if (resizeRafId !== null) cancelAnimationFrame(resizeRafId);
+        container.innerHTML = "";
         spreadsheetInstanceRef.current = null;
       };
     }, []);
 
     return (
       <div
-        ref={containerRef}
-        className="w-full flex-1 overflow-hidden relative bg-white"
+        className="relative flex flex-1 flex-col overflow-hidden bg-paper"
         style={{ minHeight: 0 }}
-      />
+      >
+        <div
+          ref={containerRef}
+          id="spreadsheet-grid"
+          role="application"
+          aria-label="Spreadsheet grid"
+          tabIndex={-1}
+          className="w-full flex-1 overflow-hidden relative bg-paper"
+          style={{ minHeight: 0 }}
+        />
+        <SheetOverlayLayer
+          portalContainer={overlayPortalEl}
+          dataProxy={spreadsheetInstanceRef.current?.sheet?.data ?? null}
+          sheetName={activeSheetNameState}
+          assets={assets ?? createEmptyWorkbookAssets()}
+          selectedId={selectedOverlayId}
+          onSelectId={setSelectedOverlayId}
+          onUpdateOverlays={handleUpdateOverlays}
+          onConvertImageToCell={handleConvertImageToCell}
+          onAnnounce={onAnnounce}
+          scrollVersion={scrollVersion}
+        />
+      </div>
     );
   },
 );

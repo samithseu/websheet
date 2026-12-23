@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { AlertTriangle, RotateCcw, Home } from "lucide-react";
+import { AlertTriangle, RotateCcw, Home, Trash2 } from "lucide-react";
+import { clearSessionSnapshot } from "../utils/sessionStorage";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -42,63 +43,74 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     window.location.href = window.location.origin + window.location.pathname;
   };
 
+  private handleClearRecoveryAndReload = () => {
+    void clearSessionSnapshot().finally(() => {
+      window.location.reload();
+    });
+  };
+
   public override render(): ReactNode {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen w-full flex items-center justify-center bg-zinc-50 p-4 font-sans text-zinc-900">
-          <div className="max-w-lg w-full bg-white rounded-2xl shadow-2xl border border-zinc-200/90 p-6 flex flex-col gap-4 ring-1 ring-black/[0.04]">
-            <div className="flex items-center gap-3 text-rose-600">
-              <div className="p-2 bg-rose-50 text-rose-600 border border-rose-100 rounded-xl shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <h2 className="text-base font-semibold text-zinc-900 tracking-tight">
+        <main
+          role="alert"
+          className="min-h-screen w-full flex items-center justify-center bg-surface p-4 font-sans text-ink"
+        >
+          <div className="max-w-lg w-full bg-paper rounded-2xl border border-edge p-6 flex flex-col gap-4 shadow-xl">
+            <div className="flex items-center gap-3">
+              <span className="ui-icon-tile h-9 w-9 text-[var(--danger-ink)]">
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+              </span>
+              <h1 className="text-base font-medium text-ink tracking-tight">
                 Spreadsheet Display Error
-              </h2>
+              </h1>
             </div>
 
-            <p className="text-xs text-zinc-600 leading-relaxed">
-              An unexpected error occurred while rendering the spreadsheet canvas. Your file is safe
-              and has not been altered. You can reload the page or return to the home screen to open
-              another workbook.
+            <p className="text-sm text-ink-soft leading-relaxed">
+              An unexpected error occurred while rendering the spreadsheet canvas. Your original
+              files are safe and unaltered.
             </p>
 
-            <div className="flex items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={this.handleReset}
-                className="flex items-center gap-2 h-8 px-4 bg-blue-600 hover:bg-blue-700 border border-blue-600 text-white text-xs font-medium rounded-lg shadow-xs transition-all active:scale-[0.98] cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button type="button" onClick={this.handleReset} className="ui-btn-primary ui-btn-sm">
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Reload Page</span>
               </button>
 
               <button
                 type="button"
                 onClick={this.handleReturnHome}
-                className="flex items-center gap-2 h-8 px-4 bg-white hover:bg-zinc-50 border border-zinc-200/90 text-zinc-700 text-xs font-medium rounded-lg shadow-2xs transition-all active:scale-[0.98] cursor-pointer"
+                className="ui-btn-secondary ui-btn-sm"
               >
-                <Home className="w-3.5 h-3.5 text-zinc-500" />
+                <Home className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Return to Home</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={this.handleClearRecoveryAndReload}
+                className="ui-btn-danger-soft ui-btn-tone ui-btn-sm"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Clear Local Recovery Cache</span>
               </button>
             </div>
 
             {this.state.error && (
-              <details className="mt-2 text-xs border border-zinc-200 rounded-xl p-3 bg-zinc-50 text-zinc-700">
-                <summary className="font-medium cursor-pointer select-none text-zinc-600 hover:text-zinc-950">
-                  Technical Details
-                </summary>
-                <pre className="mt-2 overflow-x-auto font-mono text-[11px] text-rose-600 whitespace-pre-wrap">
+              <details className="mt-2 text-xs border border-line rounded-xl p-3 bg-surface text-ink-soft">
+                <summary className="font-medium cursor-pointer text-ink">Technical Details</summary>
+                <pre className="mt-2 overflow-x-auto font-mono text-[11px] text-[var(--danger-ink)] whitespace-pre-wrap">
                   {this.state.error.toString()}
                 </pre>
                 {this.state.errorInfo?.componentStack && (
-                  <pre className="mt-1 overflow-x-auto font-mono text-[10px] text-zinc-500 whitespace-pre-wrap">
+                  <pre className="mt-1 overflow-x-auto font-mono text-[10px] text-muted whitespace-pre-wrap">
                     {this.state.errorInfo.componentStack}
                   </pre>
                 )}
               </details>
             )}
           </div>
-        </div>
+        </main>
       );
     }
 
