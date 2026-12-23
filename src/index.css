@@ -1,44 +1,44 @@
+@import "./styles/tokens.css";
+@import "./styles/elements.css";
 @import "tailwindcss";
 
-@theme {
-  --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+@theme inline {
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-surface: var(--surface);
+  --color-fill: var(--fill);
+  --color-line: var(--line);
+  --color-edge: var(--edge);
+  --color-rule: var(--rule);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-info: var(--info);
+  --color-success: var(--success);
+  --color-success-ink: var(--success-ink);
+  --color-success-tint: var(--success-tint);
+  --color-warning: var(--warning);
+  --color-warning-ink: var(--warning-ink);
+  --color-warning-tint: var(--warning-tint);
+  --color-danger: var(--danger);
+  --color-danger-ink: var(--danger-ink);
+  --color-danger-tint: var(--danger-tint);
 
-  --color-background: #ffffff;
-  --color-foreground: #09090b;
-  --color-card: #ffffff;
-  --color-card-foreground: #09090b;
-  --color-border: #e4e4e7;
-  --color-muted: #f4f4f5;
-  --color-muted-foreground: #71717a;
-  --color-accent: #f4f4f5;
-  --color-accent-foreground: #09090b;
-  --color-primary: #2563eb;
-  --color-primary-hover: #1d4ed8;
-  --color-primary-active: #1e40af;
-  --color-primary-foreground: #ffffff;
+  --font-sans: var(--ui-font-sans);
+  --font-display: var(--ui-font-display);
+  --font-mono: var(--ui-font-mono);
+  --font-serif: var(--ui-font-serif);
 
-  --radius-xs: 0.125rem;
-  --radius-sm: 0.25rem;
-  --radius-md: 0.375rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.75rem;
-  --radius-2xl: 1rem;
-}
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+  --radius-2xl: var(--radius-2xl);
 
-:root {
-  --background: #ffffff;
-  --foreground: #09090b;
-  --card: #ffffff;
-  --card-foreground: #09090b;
-  --border: #e4e4e7;
-  --muted: #f4f4f5;
-  --muted-foreground: #71717a;
-  --accent: #f4f4f5;
-  --accent-foreground: #09090b;
-  --primary: #2563eb;
-  --primary-foreground: #ffffff;
-  --radius: 0.5rem;
+  --ease-settle: var(--ease-settle);
+  --ease-spring: var(--ease-spring);
 }
 
 html,
@@ -49,22 +49,21 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
-  font-family: var(--font-sans);
+  font-family: var(--ui-font-sans);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
   font-variant-numeric: tabular-nums;
-  background-color: #fafafa;
-  color: #09090b;
+  background-color: var(--surface);
+  color: var(--ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Thin neutral scrollbars across all scrollable containers */
+/* Thin token-aware scrollbars across all scrollable containers */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #d4d4d8 transparent;
+  scrollbar-color: var(--edge) transparent;
 }
 
-/* Scrollbar stability: prevent horizontal layout shifts when scrollbars appear */
 .scrollbar-gutter-stable,
 dialog .overflow-y-auto {
   scrollbar-gutter: stable;
@@ -74,7 +73,8 @@ dialog .overflow-y-auto {
 .x-spreadsheet-scrollbar.horizontal,
 .x-spreadsheet-scrollbar.vertical {
   scrollbar-width: thin;
-  scrollbar-color: #d4d4d8 transparent;
+  scrollbar-color: var(--edge) transparent;
+  background-color: var(--paper) !important;
 }
 
 ::-webkit-scrollbar {
@@ -87,36 +87,42 @@ dialog .overflow-y-auto {
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: #d4d4d8;
+  background-color: var(--edge);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #a1a1aa;
+  background-color: var(--muted);
 }
 
 /* Opaque cell editor overlay to prevent canvas text show-through */
 .x-spreadsheet-editor .x-spreadsheet-editor-area,
 .x-spreadsheet-editor .x-spreadsheet-editor-area textarea {
-  background-color: #ffffff !important;
-  font-family: var(--font-mono) !important;
+  background-color: var(--paper) !important;
+  color: var(--ink) !important;
+  font-family: var(--ui-font-mono) !important;
   font-size: 13px !important;
 }
 
-/* x-spreadsheet UI - Zinc Instrument Theme */
+/* x-data-spreadsheet chrome — token-driven Light & Dark theme */
 .x-spreadsheet {
   font-family: inherit !important;
-  border-top: 1px solid #e4e4e7;
+  background-color: var(--paper) !important;
+  color: var(--ink) !important;
+  border-top: 1px solid var(--line);
 }
 
-/* Suppress legacy x-spreadsheet print overlay in favor of WebSheet's unified PrintDialog */
+.x-spreadsheet-sheet {
+  background-color: var(--paper) !important;
+}
+
 .x-spreadsheet-print {
   display: none !important;
 }
 
 .x-spreadsheet-toolbar {
-  background-color: #ffffff !important;
-  border-bottom: 1px solid #e4e4e7 !important;
+  background-color: var(--paper) !important;
+  border-bottom: 1px solid var(--line) !important;
   height: 38px !important;
   padding: 0 12px !important;
   display: flex !important;
@@ -125,7 +131,7 @@ dialog .overflow-y-auto {
 
 .x-spreadsheet-toolbar-btn {
   border-radius: 6px !important;
-  color: #52525b !important;
+  color: var(--ink-soft) !important;
   transition:
     background-color 0.15s ease,
     color 0.15s ease,
@@ -133,18 +139,69 @@ dialog .overflow-y-auto {
 }
 
 .x-spreadsheet-toolbar-btn:hover {
-  background-color: #f4f4f5 !important;
-  color: #18181b !important;
+  background-color: var(--fill) !important;
+  color: var(--ink) !important;
 }
 
 .x-spreadsheet-toolbar-btn.active {
-  background-color: #e4e4e7 !important;
-  color: #18181b !important;
+  background-color: var(--fill) !important;
+  color: var(--ink) !important;
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+
+.x-spreadsheet-toolbar .x-spreadsheet-toolbar-divider {
+  border-right-color: var(--line) !important;
+}
+
+/* Invert monochrome raster toolbar sprite icons in Dark mode so they stay crisp */
+:where(:root[data-theme="dark"]) .x-spreadsheet-toolbar .x-spreadsheet-icon .x-spreadsheet-icon-img,
+:where(:root[data-theme="dark"])
+  .x-spreadsheet-bottombar
+  .x-spreadsheet-icon
+  .x-spreadsheet-icon-img {
+  filter: invert(0.88);
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"]))
+    .x-spreadsheet-toolbar
+    .x-spreadsheet-icon
+    .x-spreadsheet-icon-img,
+  :where(:root:not([data-theme="light"]))
+    .x-spreadsheet-bottombar
+    .x-spreadsheet-icon
+    .x-spreadsheet-icon-img {
+    filter: invert(0.88);
+  }
+}
+
+/* Dropdowns, context menus, and autocomplete suggest */
+.x-spreadsheet-dropdown-content,
+.x-spreadsheet-contextmenu,
+.x-spreadsheet-suggest {
+  background-color: var(--paper) !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--edge) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.22) !important;
+}
+
+.x-spreadsheet-item {
+  color: var(--ink) !important;
+}
+
+.x-spreadsheet-item:hover {
+  background-color: var(--fill) !important;
+}
+
+.x-spreadsheet-item.divider {
+  border-bottom-color: var(--line) !important;
 }
 
 .x-spreadsheet-bottombar {
-  background-color: #ffffff !important;
-  border-top: 1px solid #e4e4e7 !important;
+  background-color: var(--paper) !important;
+  border-top: 1px solid var(--line) !important;
+  color: var(--ink) !important;
   height: 36px !important;
   padding: 0 12px !important;
 }
@@ -154,23 +211,23 @@ dialog .overflow-y-auto {
   height: 34px !important;
   border-radius: 6px 6px 0 0 !important;
   font-weight: 500 !important;
-  color: #71717a !important;
+  color: var(--muted) !important;
   transition: all 0.15s ease !important;
 }
 
 .x-spreadsheet-bottombar .x-spreadsheet-menu > li:hover {
-  background-color: #f4f4f5 !important;
-  color: #18181b !important;
+  background-color: var(--fill) !important;
+  color: var(--ink) !important;
 }
 
 .x-spreadsheet-bottombar .x-spreadsheet-menu > li.active {
-  background: #ffffff !important;
-  color: #2563eb !important;
-  border-bottom: 2px solid #2563eb !important;
+  background: var(--paper) !important;
+  color: var(--accent) !important;
+  border-bottom: 2px solid var(--accent) !important;
   font-weight: 600 !important;
 }
 
-/* Native <dialog> resets, backdrops, and spring animations */
+/* Native <dialog> resets, backdrops, and settle animations */
 dialog {
   padding: 0;
   border: none;
@@ -181,12 +238,10 @@ dialog {
 
 dialog::backdrop {
   background-color: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
 }
 
 dialog[open] {
-  animation: dialog-fade-in 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: dialog-fade-in 0.16s var(--ease-settle);
 }
 
 @keyframes dialog-fade-in {
@@ -212,18 +267,36 @@ dialog[open] {
 }
 
 [popover]:popover-open {
-  animation: popover-fade-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: ui-panel-in 0.16s var(--ease-settle);
 }
 
-@keyframes popover-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+/* Overlay layer container inside x-spreadsheet-overlayer-content */
+.ws-overlay-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 8;
+}
+
+/* Accessibility: skip links */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-lg);
+  background: var(--ink);
+  color: var(--paper);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  left: 0.75rem;
+  top: 0.75rem;
 }
 
 /* Accessibility: prefers-reduced-motion */

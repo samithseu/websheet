@@ -1,41 +1,19 @@
 import * as XLSX from "xlsx";
+import type {
+  XSpreadsheetCell,
+  XSpreadsheetCol,
+  XSpreadsheetData,
+  XSpreadsheetRow,
+  XSpreadsheetSheet,
+} from "../types/spreadsheet";
 
-export interface XSpreadsheetCell {
-  text?: string | number | boolean;
-  value?: string | number | boolean;
-  formula?: string;
-  style?: number;
-  merge?: [number, number];
-}
-
-export interface XSpreadsheetRow {
-  height?: number;
-  cells: {
-    [colIndex: number]: XSpreadsheetCell;
-  };
-}
-
-export interface XSpreadsheetCol {
-  width?: number;
-  style?: number;
-}
-
-export interface XSpreadsheetSheet {
-  name: string;
-  freeze?: string;
-  styles?: any[];
-  merges?: string[];
-  cols?: {
-    len?: number;
-    [colIndex: number]: XSpreadsheetCol;
-  };
-  rows: {
-    len?: number;
-    [rowIndex: number]: XSpreadsheetRow;
-  };
-}
-
-export type XSpreadsheetData = XSpreadsheetSheet[];
+export type {
+  XSpreadsheetCell,
+  XSpreadsheetCol,
+  XSpreadsheetData,
+  XSpreadsheetRow,
+  XSpreadsheetSheet,
+};
 
 /**
  * Built-in formula functions supported by x-data-spreadsheet engine.

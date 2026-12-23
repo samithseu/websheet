@@ -28,8 +28,27 @@
     <link rel="apple-touch-icon" href="/pwa-192x192.png" />
 
     <!-- PWA & Mobile Web App Capabilities -->
-    <meta name="theme-color" content="#fafafa" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161616" />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("websheet:theme") || "system";
+          var dark =
+            pref === "dark" ||
+            (pref === "system" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (pref === "light" || pref === "dark") {
+            document.documentElement.dataset.theme = pref;
+          } else {
+            document.documentElement.removeAttribute("data-theme");
+          }
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        } catch (e) {}
+      })();
+    </script>
     <meta name="apple-mobile-web-app-title" content="WebSheet" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -105,7 +124,7 @@
       }
     </script>
   </head>
-  <body class="bg-zinc-50 text-zinc-900 antialiased selection:bg-zinc-900 selection:text-white">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
