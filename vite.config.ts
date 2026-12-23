@@ -2,7 +2,7 @@ import { execSync } from "node:child_process";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
-import { defineConfig, lazyPlugins } from "vite-plus";
+import { defineConfig, lazyPlugins, type Plugin } from "vite-plus";
 import path from "path";
 
 function getCommitHash(): string {
@@ -31,8 +31,99 @@ function getCommitHash(): string {
   }
 }
 
+function xSpreadsheetHooksPlugin(): Plugin {
+  const TARGET_RE = /x-data-spreadsheet[\\/]dist[\\/]xspreadsheet\.js(?:$|\?)/;
+  let seen = false;
+  let patched = false;
+
+  const replaceExact = (
+    src: string,
+    anchor: string,
+    replacement: string,
+    label: string,
+  ): string => {
+    const idx = src.indexOf(anchor);
+    if (idx === -1) {
+      throw new Error(`[xSpreadsheetHooksPlugin] Anchor not found: ${label}`);
+    }
+    if (src.indexOf(anchor, idx + anchor.length) !== -1) {
+      throw new Error(`[xSpreadsheetHooksPlugin] Ambiguous anchor (multiple matches): ${label}`);
+    }
+    return src.slice(0, idx) + replacement + src.slice(idx + anchor.length);
+  };
+
+  return {
+    name: "websheet-xspreadsheet-hooks",
+    enforce: "pre",
+    transform(code, id) {
+      if (!TARGET_RE.test(id)) return null;
+      seen = true;
+      let out = code;
+
+      // 1. Expose formula registry & hook setters on window.__websheetXSpreadsheet
+      out = replaceExact(
+        out,
+        "We={};",
+        `We={};var __wsHooks=typeof window!=="undefined"?(window.__websheetXSpreadsheet=window.__websheetXSpreadsheet||{formulas:Ne,formulaMap:We,evaluator:null,cellImageRenderer:null,canvasTheme:null,setEvaluator:function(fn){__wsHooks.evaluator=fn},setCellImageRenderer:function(fn){__wsHooks.cellImageRenderer=fn},setCanvasTheme:function(p){__wsHooks.canvasTheme=p;if(p){Je.fillStyle=p.headerBg;Ge.fillStyle=p.canvasBg;Ge.strokeStyle=p.gridLine}else{Je.fillStyle="#f4f5f8";Ge.fillStyle="#fff";Ge.strokeStyle="#e6e6e6"}}}):null;`,
+        "formulaMap We={}",
+      );
+
+      // 2. Hook Draw.prototype.resize to skip backing-store reallocation when dimensions are unchanged
+      out = replaceExact(
+        out,
+        `key:"resize",value:function(t,e){this.el.style.width="".concat(t,"px"),this.el.style.height="".concat(e,"px"),this.el.width=xe(t),this.el.height=xe(e)}`,
+        `key:"resize",value:function(t,e){var _sw="".concat(t,"px"),_sh="".concat(e,"px"),_w=xe(t),_h=xe(e);this.el.style.width!==_sw&&(this.el.style.width=_sw),this.el.style.height!==_sh&&(this.el.style.height=_sh),this.el.width!==_w&&(this.el.width=_w),this.el.height!==_h&&(this.el.height=_h)}`,
+        "Draw.resize",
+      );
+
+      // 3. Hook formula evaluation + clipped in-cell image rendering + dark-aware default cell paint inside renderCell (tn)
+      out = replaceExact(
+        out,
+        `h.bgcolor=f.bgcolor,void 0!==f.border&&(h.setBorders(f.border),t.strokeBorders(h)),t.rect(h,function(){var i="";i=e.settings.evalPaused?s.text||"":ze.render(s.text||"",We,function(t,n){return e.getCellTextOrDefault(n,t)}),f.format&&(i=$e[f.format].render(i));var o=Object.assign({},f.font);o.size=function(t){for(var e=0;e<Pe.length;e+=1){var n=Pe[e];if(n.pt===t)return n.px}return t}(o.size),t.text(i,h,{align:f.align,valign:f.valign,font:o,color:f.color,strike:f.strike,underline:f.underline},f.textwrap),e.validations.getError(n,r)&&t.error(h),u&&t.frozen(h)})`,
+        `var __wsTheme=__wsHooks&&__wsHooks.canvasTheme;var __wsBg=f.bgcolor;if(__wsTheme&&__wsTheme.mode==="dark"&&typeof __wsBg==="string"&&(__wsBg.toLowerCase()==="#ffffff"||__wsBg.toLowerCase()==="#fff")){__wsBg=__wsTheme.defaultCellBg}var __wsColor=f.color;if(__wsTheme&&__wsTheme.mode==="dark"&&typeof __wsColor==="string"&&(__wsColor.toLowerCase()==="#0a0a0a"||__wsColor.toLowerCase()==="#000000"||__wsColor.toLowerCase()==="#000")){__wsColor=__wsTheme.defaultCellText}h.bgcolor=__wsBg,void 0!==f.border&&(h.setBorders(f.border),t.strokeBorders(h)),t.rect(h,function(){var __wsDrawnImg=!1;if(s.image&&__wsHooks&&__wsHooks.cellImageRenderer){__wsHooks.cellImageRenderer(t.ctx,h,s,e,c,r);__wsDrawnImg=!0}var i="";i=e.settings.evalPaused?s.text||"":(__wsHooks&&__wsHooks.evaluator?__wsHooks.evaluator(s.text||"",e,c,r):ze.render(s.text||"",We,function(t,n){return e.getCellTextOrDefault(n,t)})),f.format&&(i=$e[f.format].render(i));var o=Object.assign({},f.font);o.size=function(t){for(var e=0;e<Pe.length;e+=1){var n=Pe[e];if(n.pt===t)return n.px}return t}(o.size),(__wsDrawnImg&&!i)||t.text(i,h,{align:f.align,valign:f.valign,font:o,color:__wsColor,strike:f.strike,underline:f.underline},f.textwrap),e.validations.getError(n,r)&&t.error(h),u&&t.frozen(h)})`,
+        "renderCell tn",
+      );
+
+      // 4. Hook header selection tint (nn)
+      out = replaceExact(
+        out,
+        `i.attr({fillStyle:"rgba(75, 137, 255, 0.08)"}).fillRect(t,e,n,r)`,
+        `i.attr({fillStyle:(__wsHooks&&__wsHooks.canvasTheme?__wsHooks.canvasTheme.selectionHeaderTint:"rgba(75, 137, 255, 0.08)")}).fillRect(t,e,n,r)`,
+        "header selection tint nn",
+      );
+
+      // 5. Hook header text/border colors & hidden indicator (rn)
+      out = replaceExact(
+        out,
+        `fillStyle:"#585757",lineWidth:Se(),strokeStyle:"#e6e6e6"`,
+        `fillStyle:(__wsHooks&&__wsHooks.canvasTheme?__wsHooks.canvasTheme.headerText:"#585757"),lineWidth:Se(),strokeStyle:(__wsHooks&&__wsHooks.canvasTheme?__wsHooks.canvasTheme.gridLine:"#e6e6e6")`,
+        "header text/grid rn",
+      );
+
+      // 6. Hook corner box fill in table render
+      out = replaceExact(
+        out,
+        `n.attr({fillStyle:"#f4f5f8"}).fillRect(0,0,t,e)`,
+        `n.attr({fillStyle:(__wsHooks&&__wsHooks.canvasTheme?__wsHooks.canvasTheme.headerBg:"#f4f5f8")}).fillRect(0,0,t,e)`,
+        "table corner box fill",
+      );
+
+      patched = true;
+      return { code: out, map: null };
+    },
+    buildEnd() {
+      if (seen && !patched) {
+        throw new Error("[xSpreadsheetHooksPlugin] Saw xspreadsheet.js but failed to patch it.");
+      }
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
+  optimizeDeps: {
+    exclude: ["x-data-spreadsheet"],
+  },
   define: {
     "import.meta.env.VITE_COMMIT_HASH": JSON.stringify(getCommitHash()),
   },
@@ -64,6 +155,7 @@ export default defineConfig({
     ],
   },
   plugins: lazyPlugins(() => [
+    xSpreadsheetHooksPlugin(),
     tailwindcss(),
     react({ compiler: true }),
     VitePWA({
@@ -79,7 +171,7 @@ export default defineConfig({
         short_name: "WebSheet",
         description: "100% Private In-Browser Spreadsheet Editor",
         theme_color: "#ffffff",
-        background_color: "#f8fafc",
+        background_color: "#fafafa",
         display: "standalone",
         orientation: "any",
         icons: [
