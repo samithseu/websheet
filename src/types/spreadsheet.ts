@@ -77,10 +77,13 @@ export interface XSpreadsheetDataProxy {
   setCellText: (r: number, c: number, text: string, state?: string) => void;
   getCell: (r: number, c: number) => XSpreadsheetCell | undefined;
   getCellTextOrDefault?: (r: number, c: number) => string;
+  changeData?: (cb: () => void) => void;
+  deleteCell?: (what?: "all" | "text" | "format" | "merge") => void;
   rows: {
     clear: () => void;
     height?: number;
     len?: number;
+    getCellOrNew?: (ri: number, ci: number) => XSpreadsheetCell;
     getHeight?: (ri: number) => number;
     sumHeight?: (min: number, max: number) => number;
     _?: Record<string | number, XSpreadsheetRow>;
@@ -162,6 +165,7 @@ export interface XSpreadsheetSheetInternal {
   };
   toolbar?: unknown;
   editor?: unknown;
+  focusing?: boolean;
   el?: { el?: HTMLElement };
 }
 
