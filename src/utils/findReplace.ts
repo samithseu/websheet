@@ -1,5 +1,5 @@
 import * as XLSX from "xlsx";
-import type { XSpreadsheetData } from "./spreadsheetConverter";
+import type { XSpreadsheetCell, XSpreadsheetData } from "../types/spreadsheet";
 
 export interface FindMatch {
   sheetIndex: number;
@@ -28,47 +28,63 @@ export function searchWorkbook(
   const results: FindMatch[] = [];
   const normalizedQuery = matchCase ? query : query.toLowerCase();
 
-  data.forEach((sheet, sheetIdx) => {
+  for (let sheetIdx = 0; sheetIdx < data.length; sheetIdx++) {
+    const sheet = data[sheetIdx];
     const sheetName = sheet.name || `Sheet${sheetIdx + 1}`;
     const rows = sheet.rows || {};
+    const rowKeys = Object.keys(rows);
 
-    Object.keys(rows).forEach((rStr) => {
-      const r = parseInt(rStr, 10);
-      if (isNaN(r)) return;
+    for (let i = 0; i < rowKeys.length; i++) {
+      const r = parseInt(rowKeys[i], 10);
+      if (isNaN(r)) continue;
       const row = rows[r];
-      if (!row || !row.cells) return;
+      if (!row || !row.cells) continue;
+      const colKeys = Object.keys(row.cells);
 
-      Object.keys(row.cells).forEach((cStr) => {
-        const c = parseInt(cStr, 10);
-        if (isNaN(c)) return;
+      for (let j = 0; j < colKeys.length; j++) {
+        const c = parseInt(colKeys[j], 10);
+        if (isNaN(c)) continue;
         const cell = row.cells[c];
-        if (!cell || cell.text === undefined || cell.text === null) return;
+        if (!cell || cell.text === undefined || cell.text === null) continue;
 
         const cellStr = String(cell.text);
         const targetStr = matchCase ? cellStr : cellStr.toLowerCase();
 
         if (targetStr.includes(normalizedQuery)) {
-          const cellRef = XLSX.utils.encode_cell({ r, c });
           results.push({
             sheetIndex: sheetIdx,
             sheetName,
             rowIndex: r,
             colIndex: c,
-            cellRef,
+            cellRef: XLSX.utils.encode_cell({ r, c }),
             originalText: cellStr,
           });
         }
-      });
-    });
-  });
+      }
+    }
+  }
 
   return results;
 }
 
+function applyCellReplacement(cell: XSpreadsheetCell, newText: string): XSpreadsheetCell {
+  const nextCell: XSpreadsheetCell = {
+    ...cell,
+    text: newText,
+  };
+  if (newText.startsWith("=")) {
+    nextCell.formula = newText.slice(1);
+    delete nextCell.value;
+  } else {
+    delete nextCell.formula;
+    nextCell.value = newText;
+  }
+  return nextCell;
+}
+
 /**
- * Replaces a single cell occurrence across the workbook data structure.
- * Returns a cloned, updated XSpreadsheetData so replacements on non-active sheets
- * are safe and not restricted to sheet 0.
+ * Replaces a single cell occurrence using structural sharing (no whole-workbook JSON clone).
+ * Preserves `cell.image` and keeps `cell.formula` synced.
  */
 export function replaceSingleOccurrence(
   data: XSpreadsheetData,
@@ -77,29 +93,37 @@ export function replaceSingleOccurrence(
   replaceText: string,
   matchCase: boolean,
 ): XSpreadsheetData {
-  const cloned: XSpreadsheetData = JSON.parse(JSON.stringify(data));
-  const sheet = cloned[match.sheetIndex];
-  if (!sheet || !sheet.rows) return cloned;
-
-  const row = sheet.rows[match.rowIndex];
-  if (!row || !row.cells) return cloned;
-
-  const cell = row.cells[match.colIndex];
-  if (!cell || cell.text === undefined || cell.text === null) return cloned;
+  const sheet = data[match.sheetIndex];
+  const row = sheet?.rows?.[match.rowIndex];
+  const cell = row?.cells?.[match.colIndex];
+  if (!cell || cell.text === undefined || cell.text === null) return data;
 
   const cellStr = String(cell.text);
   const regex = new RegExp(escapeRegExp(query), matchCase ? "" : "i");
   const newText = cellStr.replace(regex, replaceText);
-  cell.text = newText;
-  if (!newText.startsWith("=")) {
-    delete cell.formula;
-  }
+  if (newText === cellStr) return data;
 
-  return cloned;
+  const nextSheets = data.slice();
+  nextSheets[match.sheetIndex] = {
+    ...sheet,
+    rows: {
+      ...sheet.rows,
+      [match.rowIndex]: {
+        ...row,
+        cells: {
+          ...row.cells,
+          [match.colIndex]: applyCellReplacement(cell, newText),
+        },
+      },
+    },
+  };
+  return nextSheets;
 }
 
 /**
- * Replaces all occurrences across all sheets without regex lastIndex skipping bugs.
+ * Replaces all occurrences across all sheets using structural sharing and a hoisted RegExp.
+ * Returns the original `data` reference untouched when `count === 0`.
+ * Preserves `cell.image` and syncs `cell.formula`.
  */
 export function replaceAllOccurrences(
   data: XSpreadsheetData,
@@ -109,40 +133,57 @@ export function replaceAllOccurrences(
 ): { data: XSpreadsheetData; count: number } {
   if (!query.trim() || !data) return { data, count: 0 };
 
-  const cloned: XSpreadsheetData = JSON.parse(JSON.stringify(data));
-  let count = 0;
   const pattern = escapeRegExp(query);
+  const regex = new RegExp(pattern, matchCase ? "g" : "gi");
+  let count = 0;
+  let nextSheets: XSpreadsheetData | null = null;
 
-  cloned.forEach((sheet) => {
+  for (let sheetIdx = 0; sheetIdx < data.length; sheetIdx++) {
+    const sheet = data[sheetIdx];
     const rows = sheet.rows || {};
-    Object.keys(rows).forEach((rStr) => {
-      const r = parseInt(rStr, 10);
-      if (isNaN(r)) return;
-      const row = rows[r];
-      if (!row || !row.cells) return;
+    const rowKeys = Object.keys(rows);
+    let nextRows: typeof sheet.rows | null = null;
 
-      Object.keys(row.cells).forEach((cStr) => {
-        const c = parseInt(cStr, 10);
-        if (isNaN(c)) return;
+    for (let i = 0; i < rowKeys.length; i++) {
+      const r = parseInt(rowKeys[i], 10);
+      if (isNaN(r)) continue;
+      const row = rows[r];
+      if (!row || !row.cells) continue;
+      const colKeys = Object.keys(row.cells);
+      let nextCells: typeof row.cells | null = null;
+
+      for (let j = 0; j < colKeys.length; j++) {
+        const c = parseInt(colKeys[j], 10);
+        if (isNaN(c)) continue;
         const cell = row.cells[c];
-        if (!cell || cell.text === undefined || cell.text === null) return;
+        if (!cell || cell.text === undefined || cell.text === null) continue;
 
         const cellStr = String(cell.text);
-        const matchRegex = new RegExp(pattern, matchCase ? "g" : "gi");
-        const matches = cellStr.match(matchRegex);
+        regex.lastIndex = 0;
+        let matchesInCell = 0;
+        const newText = cellStr.replace(regex, () => {
+          matchesInCell++;
+          return replaceText;
+        });
 
-        if (matches && matches.length > 0) {
-          const replaceRegex = new RegExp(pattern, matchCase ? "g" : "gi");
-          const newText = cellStr.replace(replaceRegex, replaceText);
-          cell.text = newText;
-          if (!newText.startsWith("=")) {
-            delete cell.formula;
-          }
-          count += matches.length;
+        if (matchesInCell > 0) {
+          count += matchesInCell;
+          if (!nextCells) nextCells = { ...row.cells };
+          nextCells[c] = applyCellReplacement(cell, newText);
         }
-      });
-    });
-  });
+      }
 
-  return { data: cloned, count };
+      if (nextCells) {
+        if (!nextRows) nextRows = { ...rows };
+        nextRows[r] = { ...row, cells: nextCells };
+      }
+    }
+
+    if (nextRows) {
+      if (!nextSheets) nextSheets = data.slice();
+      nextSheets[sheetIdx] = { ...sheet, rows: nextRows };
+    }
+  }
+
+  return { data: nextSheets ?? data, count };
 }

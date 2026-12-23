@@ -1,4 +1,11 @@
 import * as XLSX from "xlsx";
+import type { XSpreadsheetCell, XSpreadsheetData } from "../types/spreadsheet";
+import {
+  evaluateWorkbookFormula,
+  formatFormulaValue,
+  type FormulaScalar,
+  type FormulaSheetSource,
+} from "./formulaEngine";
 
 const FONT_SIZES: Record<number, number> = {
   7.5: 10,
@@ -20,12 +27,14 @@ const FONT_SIZES: Record<number, number> = {
 };
 
 let measureCtx: CanvasRenderingContext2D | null = null;
+let lastFont = "";
 
 function getMeasureContext(): CanvasRenderingContext2D | null {
   if (typeof document === "undefined") return null;
   if (!measureCtx) {
     const canvas = document.createElement("canvas");
     measureCtx = canvas.getContext("2d");
+    lastFont = "";
   }
   return measureCtx;
 }
@@ -33,10 +42,12 @@ function getMeasureContext(): CanvasRenderingContext2D | null {
 export function measureTextWidth(text: string, font: string): number {
   const ctx = getMeasureContext();
   if (ctx) {
-    ctx.font = font;
+    if (lastFont !== font) {
+      ctx.font = font;
+      lastFont = font;
+    }
     return ctx.measureText(text).width;
   }
-  // Fallback for headless environments without DOM canvas (e.g. testing)
   return text.length * 8.5;
 }
 
@@ -47,241 +58,190 @@ export function getFontSizePx(pt: number): number {
   return Math.round(pt * 1.333);
 }
 
-/**
- * Checks whether a cell is part of a horizontal merge spanning multiple columns.
- * In spreadsheets, multi-column merged cells are ignored when computing auto-fit
- * to prevent wide headers from distorting single-column widths.
- */
-function isCellMergedAcrossColumns(data: any, ri: number, ci: number, cell: any): boolean {
-  if (cell?.merge && cell.merge[1] > 0) {
+interface AutofitDataLike {
+  name?: string;
+  rows?: {
+    _?: Record<string, { cells?: Record<string, XSpreadsheetCell> }>;
+    getCell?: (ri: number, ci: number) => XSpreadsheetCell | undefined;
+    [rowIndex: number]: { cells?: Record<number, XSpreadsheetCell> } | undefined;
+  };
+  cols?: {
+    len?: number;
+    minWidth?: number;
+  };
+  styles?: Array<{
+    font?: { name?: string; size?: number; bold?: boolean; italic?: boolean };
+  }>;
+  merges?:
+    | string[]
+    | {
+        getFirstIncludes?: (ri: number, ci: number) => { sci: number; eci: number } | undefined;
+      };
+  autoFilter?: {
+    active?: () => boolean;
+    hrange?: () => { sci: number; eci: number };
+  };
+  getCellStyleOrDefault?: (
+    ri: number,
+    ci: number,
+  ) => { font?: { name?: string; size?: number; bold?: boolean; italic?: boolean } } | null;
+}
+
+interface HorizontalMergeRect {
+  sri: number;
+  eri: number;
+  sci: number;
+  eci: number;
+}
+
+function buildHorizontalMergeIndex(data: AutofitDataLike): HorizontalMergeRect[] {
+  const rects: HorizontalMergeRect[] = [];
+  if (Array.isArray(data.merges)) {
+    for (const m of data.merges) {
+      try {
+        const range = XLSX.utils.decode_range(m);
+        if (range.s.c !== range.e.c) {
+          rects.push({
+            sri: range.s.r,
+            eri: range.e.r,
+            sci: range.s.c,
+            eci: range.e.c,
+          });
+        }
+      } catch {
+        // Ignore invalid merge range
+      }
+    }
+  }
+  return rects;
+}
+
+function isCellMergedAcrossColumns(
+  data: AutofitDataLike,
+  ri: number,
+  ci: number,
+  cell: XSpreadsheetCell,
+  mergeIndex: readonly HorizontalMergeRect[],
+): boolean {
+  if (cell.merge && cell.merge[1] > 0) {
     return true;
   }
-  if (data.merges && typeof data.merges.getFirstIncludes === "function") {
+  if (
+    data.merges &&
+    !Array.isArray(data.merges) &&
+    typeof data.merges.getFirstIncludes === "function"
+  ) {
     const range = data.merges.getFirstIncludes(ri, ci);
     if (range && range.sci !== range.eci) {
       return true;
     }
   }
-  if (Array.isArray(data.merges)) {
-    for (const m of data.merges) {
-      try {
-        const range = XLSX.utils.decode_range(m);
-        if (ri >= range.s.r && ri <= range.e.r && ci >= range.s.c && ci <= range.e.c) {
-          if (range.s.c !== range.e.c) {
-            return true;
-          }
-        }
-      } catch {
-        // Ignore decode error
-      }
+  for (let i = 0; i < mergeIndex.length; i++) {
+    const rect = mergeIndex[i];
+    if (ri >= rect.sri && ri <= rect.eri && ci >= rect.sci && ci <= rect.eci) {
+      return true;
     }
   }
   return false;
 }
 
-/**
- * Evaluates basic formulas safely to get their displayed string representation
- * so formula results (e.g. numbers from SUM, strings from CONCAT) are measured.
- */
-function evaluateFormula(data: any, expr: string, visited: Set<string>): string {
-  const trimmed = expr.trim();
-
-  // Guard against circular recursion
-  if (visited.has(trimmed)) return "0";
-  visited.add(trimmed);
-
-  // Check for function calls like SUM(A1:B5), AVERAGE(...), etc.
-  const fnMatch = trimmed.match(/^([A-Z0-9_]+)\s*\((.*)\)$/i);
-  if (fnMatch) {
-    const fnName = fnMatch[1].toUpperCase();
-    const argsRaw = fnMatch[2];
-
-    const values = extractFormulaArgs(data, argsRaw, visited);
-
-    switch (fnName) {
-      case "SUM": {
-        const sum = values.reduce((acc, v) => acc + (Number(v) || 0), 0);
-        return String(sum);
-      }
-      case "AVERAGE": {
-        const nums = values.map(Number).filter((n) => !isNaN(n));
-        if (nums.length === 0) return "0";
-        const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
-        return String(Math.round(avg * 100) / 100);
-      }
-      case "MAX": {
-        const nums = values.map(Number).filter((n) => !isNaN(n));
-        return nums.length ? String(Math.max(...nums)) : "0";
-      }
-      case "MIN": {
-        const nums = values.map(Number).filter((n) => !isNaN(n));
-        return nums.length ? String(Math.min(...nums)) : "0";
-      }
-      case "CONCAT": {
-        return values.join("");
-      }
-      case "IF": {
-        const parts = splitTopLevelCommas(argsRaw);
-        if (parts.length >= 2) {
-          const condition = evaluateFormula(data, parts[0], visited);
-          const isTrue = condition !== "0" && condition !== "false" && condition !== "";
-          return isTrue
-            ? evaluateFormula(data, parts[1], visited)
-            : parts[2] !== undefined
-              ? evaluateFormula(data, parts[2], visited)
-              : "";
-        }
-        break;
-      }
-    }
+function getFormulaSources(
+  data: AutofitDataLike,
+  options?: AutofitOptions,
+): { sources: ReadonlyArray<FormulaSheetSource>; sheetIndex: number } {
+  if (options?.sheets && options.sheets.length > 0) {
+    return {
+      sources: options.sheets.map((sh) => ({
+        name: sh.name,
+        getCell: (r: number, c: number) => sh.rows?.[r]?.cells?.[c],
+      })),
+      sheetIndex: options.sheetIndex ?? 0,
+    };
   }
-
-  // Check for simple single cell reference: e.g. A1, B2
-  if (/^[A-Za-z]+[0-9]+$/.test(trimmed)) {
-    try {
-      const { r, c } = XLSX.utils.decode_cell(trimmed.toUpperCase());
-      const cell = data.rows?.getCell ? data.rows.getCell(r, c) : data.rows?.[r]?.cells?.[c];
-      if (cell) {
-        if (cell.value !== undefined && cell.value !== null && cell.value !== "") {
-          return String(cell.value);
-        }
-        if (cell.text !== undefined && cell.text !== null) {
-          const str = String(cell.text);
-          if (str.startsWith("=")) {
-            return evaluateFormula(data, str.slice(1), visited);
-          }
-          return str;
-        }
-      }
-      return "0";
-    } catch {
-      return "0";
-    }
-  }
-
-  // Basic arithmetic: e.g. C5 - B5, 10 + 20
-  const arithMatch = trimmed.match(/^([A-Za-z0-9_.]+)\s*([+\-*/])\s*([A-Za-z0-9_.]+)$/);
-  if (arithMatch) {
-    const leftVal = Number(evaluateFormula(data, arithMatch[1], visited)) || 0;
-    const op = arithMatch[2];
-    const rightVal = Number(evaluateFormula(data, arithMatch[3], visited)) || 0;
-    switch (op) {
-      case "+":
-        return String(leftVal + rightVal);
-      case "-":
-        return String(leftVal - rightVal);
-      case "*":
-        return String(leftVal * rightVal);
-      case "/":
-        return rightVal !== 0 ? String(leftVal / rightVal) : "#DIV/0!";
-    }
-  }
-
-  return trimmed;
-}
-
-function extractFormulaArgs(data: any, argsRaw: string, visited: Set<string>): string[] {
-  const parts = splitTopLevelCommas(argsRaw);
-  const values: string[] = [];
-
-  for (const part of parts) {
-    const rangeMatch = part.trim().match(/^([A-Za-z]+[0-9]+):([A-Za-z]+[0-9]+)$/);
-    if (rangeMatch) {
-      try {
-        const start = XLSX.utils.decode_cell(rangeMatch[1].toUpperCase());
-        const end = XLSX.utils.decode_cell(rangeMatch[2].toUpperCase());
-        const rMin = Math.min(start.r, end.r);
-        const rMax = Math.max(start.r, end.r);
-        const cMin = Math.min(start.c, end.c);
-        const cMax = Math.max(start.c, end.c);
-
-        for (let r = rMin; r <= rMax; r++) {
-          for (let c = cMin; c <= cMax; c++) {
-            const cell = data.rows?.getCell ? data.rows.getCell(r, c) : data.rows?.[r]?.cells?.[c];
-            if (cell) {
-              if (cell.value !== undefined && cell.value !== null && cell.value !== "") {
-                values.push(String(cell.value));
-              } else if (cell.text !== undefined && cell.text !== null && cell.text !== "") {
-                const str = String(cell.text);
-                if (str.startsWith("=")) {
-                  values.push(evaluateFormula(data, str.slice(1), visited));
-                } else {
-                  values.push(str);
-                }
-              }
-            }
-          }
-        }
-      } catch {
-        // Continue on decode error
-      }
-    } else {
-      values.push(evaluateFormula(data, part, visited));
-    }
-  }
-
-  return values;
-}
-
-function splitTopLevelCommas(str: string): string[] {
-  const results: string[] = [];
-  let depth = 0;
-  let current = "";
-
-  for (let i = 0; i < str.length; i++) {
-    const char = str[i];
-    if (char === "(") depth++;
-    else if (char === ")") depth--;
-
-    if (char === "," && depth === 0) {
-      results.push(current.trim());
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-
-  if (current.trim()) {
-    results.push(current.trim());
-  }
-
-  return results;
+  return {
+    sources: [
+      {
+        name: data.name || "Sheet1",
+        getCell: (r: number, c: number) =>
+          typeof data.rows?.getCell === "function"
+            ? data.rows.getCell(r, c)
+            : data.rows?.[r]?.cells?.[c],
+      },
+    ],
+    sheetIndex: 0,
+  };
 }
 
 /**
- * Gets the rendered display text for a cell, evaluating formulas if necessary.
+ * Gets the rendered display text for a cell, evaluating formulas via the unified formula engine.
  */
-export function getCellDisplayText(data: any, ri: number, ci: number): string {
-  const cell = data.rows?.getCell ? data.rows.getCell(ri, ci) : data.rows?.[ri]?.cells?.[ci];
+export function getCellDisplayText(
+  data: AutofitDataLike,
+  ri: number,
+  ci: number,
+  options?: AutofitOptions,
+  evalCache?: Map<string, FormulaScalar>,
+): string {
+  const cell =
+    typeof data.rows?.getCell === "function"
+      ? data.rows.getCell(ri, ci)
+      : data.rows?.[ri]?.cells?.[ci];
   if (!cell) return "";
+
+  const rawText = cell.text !== undefined && cell.text !== null ? String(cell.text) : "";
+  if (rawText.startsWith("=")) {
+    const { sources, sheetIndex } = getFormulaSources(data, options);
+    const val = evaluateWorkbookFormula(
+      rawText,
+      sources,
+      sheetIndex,
+      evalCache ?? new Map<string, FormulaScalar>(),
+    );
+    return formatFormulaValue(val);
+  }
 
   if (cell.value !== undefined && cell.value !== null && cell.value !== "") {
     return String(cell.value);
   }
 
-  const rawText = cell.text !== undefined && cell.text !== null ? String(cell.text) : "";
-  if (!rawText.startsWith("=")) {
-    return rawText;
-  }
-
-  try {
-    return evaluateFormula(data, rawText.slice(1), new Set<string>());
-  } catch {
-    return rawText;
-  }
+  return rawText;
 }
 
 export interface AutofitOptions {
   minWidth?: number;
   maxWidth?: number;
   padding?: number;
+  sheets?: XSpreadsheetData;
+  sheetIndex?: number;
+}
+
+function getCellFontStyle(
+  data: AutofitDataLike,
+  ri: number,
+  ci: number,
+  cell: XSpreadsheetCell,
+): string {
+  const style =
+    typeof data.getCellStyleOrDefault === "function"
+      ? data.getCellStyleOrDefault(ri, ci)
+      : data.styles && cell.style !== undefined
+        ? data.styles[cell.style]
+        : null;
+
+  const fontObj = style?.font || {};
+  const fontName = fontObj.name || "Arial";
+  const fontSizePt = fontObj.size || 10;
+  const fontSizePx = getFontSizePx(fontSizePt);
+  const isBold = Boolean(fontObj.bold);
+  const isItalic = Boolean(fontObj.italic);
+  return `${isItalic ? "italic " : ""}${isBold ? "bold " : ""}${fontSizePx}px ${fontName}, sans-serif`;
 }
 
 /**
  * Calculates the auto-fit width for a specific column index in the sheet.
  */
 export function calculateAutofitColumnWidth(
-  data: any,
+  data: AutofitDataLike,
   colIndex: number,
   options: AutofitOptions = {},
 ): number {
@@ -293,16 +253,19 @@ export function calculateAutofitColumnWidth(
 
   let maxTextWidth = 0;
   let hasContent = false;
+  let hasImage = false;
+  const mergeIndex = buildHorizontalMergeIndex(data);
+  const evalCache = new Map<string, FormulaScalar>();
 
-  // 1. Measure column header text (A, B, C...)
   const colTitle = XLSX.utils.encode_col(colIndex);
   const headerFont = '500 12px "Source Sans Pro", Arial, sans-serif';
   const headerTextWidth = measureTextWidth(colTitle, headerFont) + 30;
 
-  // 2. Iterate through all rows that contain cells for this column
   const rowsObj = data.rows?._ || data.rows;
   if (rowsObj && typeof rowsObj === "object") {
-    for (const [riStr, row] of Object.entries(rowsObj as Record<string, any>)) {
+    for (const [riStr, row] of Object.entries(
+      rowsObj as Record<string, { cells?: Record<string, XSpreadsheetCell> }>,
+    )) {
       const ri = parseInt(riStr, 10);
       if (isNaN(ri)) continue;
 
@@ -310,38 +273,26 @@ export function calculateAutofitColumnWidth(
         typeof data.rows?.getCell === "function"
           ? data.rows.getCell(ri, colIndex)
           : row?.cells?.[colIndex];
-      if (!cell || cell.text === undefined || cell.text === null || cell.text === "") {
+      if (!cell) continue;
+
+      if (cell.image?.assetId) {
+        hasImage = true;
+        hasContent = true;
+      }
+
+      if (cell.text === undefined || cell.text === null || cell.text === "") {
         continue;
       }
 
-      // Skip cells merged horizontally across multiple columns
-      if (isCellMergedAcrossColumns(data, ri, colIndex, cell)) {
+      if (isCellMergedAcrossColumns(data, ri, colIndex, cell, mergeIndex)) {
         continue;
       }
 
-      const displayText = getCellDisplayText(data, ri, colIndex);
+      const displayText = getCellDisplayText(data, ri, colIndex, options, evalCache);
       if (!displayText) continue;
 
       hasContent = true;
-
-      // Font styling
-      const style =
-        typeof data.getCellStyleOrDefault === "function"
-          ? data.getCellStyleOrDefault(ri, colIndex)
-          : data.styles && cell.style !== undefined
-            ? data.styles[cell.style]
-            : null;
-
-      const fontObj = style?.font || {};
-      const fontName = fontObj.name || "Arial";
-      const fontSizePt = fontObj.size || 10;
-      const fontSizePx = getFontSizePx(fontSizePt);
-      const isBold = Boolean(fontObj.bold);
-      const isItalic = Boolean(fontObj.italic);
-
-      const fontStyle = `${isItalic ? "italic " : ""}${isBold ? "bold " : ""}${fontSizePx}px ${fontName}, sans-serif`;
-
-      // Multiline support: measure each line individually
+      const fontStyle = getCellFontStyle(data, ri, colIndex, cell);
       const lines = displayText.split("\n");
       for (const line of lines) {
         const lineWidth = measureTextWidth(line, fontStyle);
@@ -352,16 +303,18 @@ export function calculateAutofitColumnWidth(
     }
   }
 
-  // If column has no content, shrink to minWidth (60px) per user specification
   if (!hasContent) {
     return Math.max(minWidth, Math.ceil(headerTextWidth));
   }
 
-  // Extra space if auto-filter dropdown icon is active on this column
+  if (hasImage && maxTextWidth < 60) {
+    maxTextWidth = 60;
+  }
+
   let extraIconSpace = 0;
   if (data.autoFilter && typeof data.autoFilter.active === "function" && data.autoFilter.active()) {
     try {
-      const hrange = data.autoFilter.hrange();
+      const hrange = data.autoFilter.hrange?.();
       if (hrange && colIndex >= hrange.sci && colIndex <= hrange.eci) {
         extraIconSpace = 24;
       }
@@ -375,19 +328,103 @@ export function calculateAutofitColumnWidth(
 }
 
 /**
- * Calculates auto-fit widths for all columns in the sheet.
+ * Calculates auto-fit widths for all columns in a single row-major pass
+ * with shared formula evaluation memo and pre-indexed merges.
  */
 export function calculateAutofitAllColumns(
-  data: any,
+  data: AutofitDataLike,
   options: AutofitOptions = {},
 ): Map<number, number> {
   const result = new Map<number, number>();
   if (!data) return result;
 
+  const minWidth = options.minWidth ?? (data.cols?.minWidth || 60);
+  const maxWidth = options.maxWidth ?? 800;
+  const padding = options.padding ?? 20;
   const totalCols = data.cols?.len || 26;
+
+  const maxTextByCol = new Map<number, number>();
+  const hasContentCols = new Set<number>();
+  const hasImageCols = new Set<number>();
+  const mergeIndex = buildHorizontalMergeIndex(data);
+  const evalCache = new Map<string, FormulaScalar>();
+  const { sources, sheetIndex } = getFormulaSources(data, options);
+
+  const rowsObj = data.rows?._ || data.rows;
+  if (rowsObj && typeof rowsObj === "object") {
+    for (const [riStr, row] of Object.entries(
+      rowsObj as Record<string, { cells?: Record<string, XSpreadsheetCell> }>,
+    )) {
+      const ri = parseInt(riStr, 10);
+      if (isNaN(ri) || !row?.cells || typeof row.cells !== "object") continue;
+
+      for (const [ciStr, rawCell] of Object.entries(row.cells)) {
+        const ci = parseInt(ciStr, 10);
+        if (isNaN(ci) || ci >= totalCols) continue;
+        const cell = rawCell;
+        if (!cell) continue;
+
+        if (cell.image?.assetId) {
+          hasImageCols.add(ci);
+          hasContentCols.add(ci);
+        }
+
+        if (cell.text === undefined || cell.text === null || cell.text === "") {
+          continue;
+        }
+
+        if (isCellMergedAcrossColumns(data, ri, ci, cell, mergeIndex)) {
+          continue;
+        }
+
+        const rawText = String(cell.text);
+        const displayText = rawText.startsWith("=")
+          ? formatFormulaValue(evaluateWorkbookFormula(rawText, sources, sheetIndex, evalCache))
+          : cell.value !== undefined && cell.value !== null && cell.value !== ""
+            ? String(cell.value)
+            : rawText;
+
+        if (!displayText) continue;
+        hasContentCols.add(ci);
+
+        const fontStyle = getCellFontStyle(data, ri, ci, cell);
+        let colMax = maxTextByCol.get(ci) ?? 0;
+        const lines = displayText.split("\n");
+        for (let i = 0; i < lines.length; i++) {
+          const w = measureTextWidth(lines[i], fontStyle);
+          if (w > colMax) colMax = w;
+        }
+        maxTextByCol.set(ci, colMax);
+      }
+    }
+  }
+
+  let filterRange: { sci: number; eci: number } | null = null;
+  if (data.autoFilter && typeof data.autoFilter.active === "function" && data.autoFilter.active()) {
+    try {
+      filterRange = data.autoFilter.hrange?.() ?? null;
+    } catch {
+      filterRange = null;
+    }
+  }
+
+  const headerFont = '500 12px "Source Sans Pro", Arial, sans-serif';
   for (let c = 0; c < totalCols; c++) {
-    const width = calculateAutofitColumnWidth(data, c, options);
-    result.set(c, width);
+    const colTitle = XLSX.utils.encode_col(c);
+    const headerTextWidth = Math.ceil(measureTextWidth(colTitle, headerFont) + 30);
+
+    if (!hasContentCols.has(c)) {
+      result.set(c, Math.max(minWidth, headerTextWidth));
+      continue;
+    }
+
+    let maxTextWidth = maxTextByCol.get(c) ?? 0;
+    if (hasImageCols.has(c) && maxTextWidth < 60) {
+      maxTextWidth = 60;
+    }
+    const extraIconSpace = filterRange && c >= filterRange.sci && c <= filterRange.eci ? 24 : 0;
+    const calculated = Math.ceil(maxTextWidth + padding + extraIconSpace);
+    result.set(c, Math.min(maxWidth, Math.max(minWidth, headerTextWidth, calculated)));
   }
 
   return result;

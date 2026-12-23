@@ -15,29 +15,20 @@ export type {
   XSpreadsheetSheet,
 };
 
-/**
- * Built-in formula functions supported by x-data-spreadsheet engine.
- * Advanced formulas outside this set are safely rendered using cached values
- * to avoid canvas rendering crashes.
- */
-const GRID_SUPPORTED_FORMULAS = new Set([
-  "SUM",
-  "AVERAGE",
-  "MAX",
-  "MIN",
-  "IF",
-  "AND",
-  "OR",
-  "CONCAT",
-]);
+import {
+  SUPPORTED_FORMULA_NAMES,
+  evaluateWorkbookFormula,
+  formatFormulaValue,
+  type FormulaScalar,
+} from "./formulaEngine";
+import { extractAssetsFromXlsxBuffer, injectAssetsIntoXlsxBuffer } from "./ooxmlAssets";
+import { createEmptyWorkbookAssets, type WorkbookAssets } from "../types/workbookAssets";
+
+export { SUPPORTED_FORMULA_NAMES };
 
 /**
- * Checks whether all functions and syntax in a formula string are fully and safely
- * supported by the x-data-spreadsheet engine.
- *
- * Formulas that contain nested function calls, absolute coordinate signs ($),
- * sheet references (!), unsupported functions (e.g. RANK, COUNTIFS), or non-standard syntax
- * are safely rendered using cached precalculated values to prevent canvas tokenizer crashes.
+ * Checks whether all functions and syntax in a formula string are supported
+ * by WebSheet's unified formula engine.
  */
 export function isFormulaSupportedByGrid(formula: string): boolean {
   if (!formula || typeof formula !== "string") return true;
@@ -48,46 +39,14 @@ export function isFormulaSupportedByGrid(formula: string): boolean {
   }
   if (!expr) return true;
 
-  // 1. Cannot contain '$' (absolute coordinates cause token splitting and NaN/crashes in x-data-spreadsheet)
-  if (expr.includes("$")) return false;
-
-  // 2. Cannot contain '!' (cross-sheet references not supported by x-data-spreadsheet engine)
-  if (expr.includes("!")) return false;
-
-  // 3. Cannot contain array formula brackets
+  // Array formula syntax is not supported by the scalar evaluator
   if (expr.startsWith("{") || expr.endsWith("}")) return false;
 
-  // 4. Match all function calls
+  // Verify every function call belongs to the unified engine's catalog
   const fnMatches = Array.from(expr.matchAll(/([A-Za-z0-9_.]+)\s*\(/g));
-
-  // If there are multiple function calls or nested calls,
-  // x-data-spreadsheet's unstacked tokenizer state causes stack corruption and undefined tokens
-  if (fnMatches.length > 1) {
-    return false;
-  }
-
-  // If there is exactly 1 function call:
-  if (fnMatches.length === 1) {
-    const fnName = fnMatches[0][1].toUpperCase();
-    if (!GRID_SUPPORTED_FORMULAS.has(fnName)) {
-      return false;
-    }
-    const openIdx = expr.indexOf("(");
-    const closeIdx = expr.lastIndexOf(")");
-    if (openIdx === -1 || closeIdx === -1 || closeIdx <= openIdx) return false;
-    const parenContent = expr.substring(openIdx + 1, closeIdx);
-    // Disallow nested parens inside function arguments
-    if (parenContent.includes("(") || parenContent.includes(")")) {
-      return false;
-    }
-  }
-
-  // If there are NO function calls (e.g. arithmetic expressions like A1+B1, A1*10):
-  if (fnMatches.length === 0) {
-    // Cannot contain ranges (colon)
-    if (expr.includes(":")) return false;
-    // Check characters: only allow standard coordinates, numbers, math operators (+, -, *, /), parens, dots, spaces
-    if (!/^[A-Za-z0-9_.\s+\-*/()]+$/.test(expr)) {
+  for (const match of fnMatches) {
+    const fnName = match[1].toUpperCase();
+    if (!SUPPORTED_FORMULA_NAMES.has(fnName)) {
       return false;
     }
   }
@@ -394,6 +353,7 @@ export function workbookToXSpreadsheet(wb: XLSX.WorkBook): XSpreadsheetData {
 export function xSpreadsheetToWorkbook(sdata: XSpreadsheetData): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const normalizedData = normalizeSpreadsheetData(sdata);
+  const evalCache = new Map<string, FormulaScalar>();
 
   if (!normalizedData || !Array.isArray(normalizedData) || normalizedData.length === 0) {
     const ws = XLSX.utils.aoa_to_sheet([[]]);
@@ -449,30 +409,44 @@ export function xSpreadsheetToWorkbook(sdata: XSpreadsheetData): XLSX.WorkBook {
         // Formula export
         if (formulaToExport) {
           const formula = formulaToExport;
-          if (cell.value !== undefined && cell.value !== null && cell.value !== "") {
-            if (typeof cell.value === "boolean") {
+          let cachedVal: unknown = cell.value;
+          if (
+            hasDirectFormula &&
+            (cachedVal === undefined || cachedVal === null || cachedVal === "")
+          ) {
+            const evaluated = evaluateWorkbookFormula(textStr, normalizedData, sheetIdx, evalCache);
+            if (typeof evaluated === "object" && evaluated !== null && "error" in evaluated) {
+              cachedVal = evaluated.error;
+            } else {
+              cachedVal = evaluated;
+            }
+          }
+          if (cachedVal !== undefined && cachedVal !== null && cachedVal !== "") {
+            if (typeof cachedVal === "boolean") {
               ws[cellRef] = {
                 t: "b",
                 f: formula,
-                v: cell.value,
+                v: cachedVal,
               };
-            } else if (typeof cell.value === "number") {
+            } else if (typeof cachedVal === "number") {
               ws[cellRef] = {
                 t: "n",
                 f: formula,
-                v: cell.value,
+                v: cachedVal,
               };
-            } else if (typeof cell.value === "string") {
+            } else if (typeof cachedVal === "string") {
               ws[cellRef] = {
                 t: "s",
                 f: formula,
-                v: cell.value,
+                v: cachedVal,
               };
             } else {
-              const num = Number(cell.value);
-              ws[cellRef] = isNaN(num)
-                ? { t: "s", f: formula, v: String(cell.value) }
-                : { t: "n", f: formula, v: num };
+              const str = formatFormulaValue(cachedVal as FormulaScalar);
+              const num = Number(str);
+              ws[cellRef] =
+                str !== "" && !isNaN(num)
+                  ? { t: "n", f: formula, v: num }
+                  : { t: "s", f: formula, v: str };
             }
           } else {
             ws[cellRef] = {
@@ -571,6 +545,60 @@ export async function readSpreadsheetFile(file: File | Blob): Promise<XLSX.WorkB
     cellStyles: true,
     cellNF: true,
     cellDates: true,
+  });
+}
+
+function isZipBuffer(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 4) return false;
+  const view = new Uint8Array(buffer, 0, 4);
+  return view[0] === 0x50 && view[1] === 0x4b;
+}
+
+/**
+ * Reads any spreadsheet file (`.xlsx`, `.xls`, `.csv`, `.ods`, etc.) into
+ * normalized `XSpreadsheetData` plus extracted OOXML `WorkbookAssets` (when ZIP-based).
+ */
+export async function readSpreadsheetPackage(file: File | Blob): Promise<{
+  sheets: XSpreadsheetData;
+  assets: WorkbookAssets;
+  warnings: string[];
+}> {
+  const arrayBuffer = await file.arrayBuffer();
+  const wb = XLSX.read(arrayBuffer, {
+    type: "array",
+    cellFormula: true,
+    cellStyles: true,
+    cellNF: true,
+    cellDates: true,
+  });
+  const baseSheets = workbookToXSpreadsheet(wb);
+  if (!isZipBuffer(arrayBuffer)) {
+    return { sheets: baseSheets, assets: createEmptyWorkbookAssets(), warnings: [] };
+  }
+  const { sheets, assets, warnings } = await extractAssetsFromXlsxBuffer(
+    arrayBuffer,
+    wb,
+    baseSheets,
+  );
+  return { sheets: normalizeSpreadsheetData(sheets), assets, warnings };
+}
+
+/**
+ * Exports workbook + embedded media/overlays as a standards-compliant `.xlsx` Blob.
+ */
+export function workbookToXlsxBlobWithAssets(
+  sheets: XSpreadsheetData,
+  assets: WorkbookAssets,
+): Blob {
+  const wb = xSpreadsheetToWorkbook(sheets);
+  const wbout = XLSX.write(wb, {
+    bookType: "xlsx",
+    type: "array",
+  });
+  const baseBytes = new Uint8Array(wbout as ArrayBuffer);
+  const finalBytes = injectAssetsIntoXlsxBuffer(baseBytes, sheets, assets);
+  return new Blob([finalBytes as BlobPart], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
 }
 

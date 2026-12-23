@@ -1,13 +1,15 @@
 import * as XLSX from "xlsx";
-import type { XSpreadsheetCell, XSpreadsheetData, XSpreadsheetSheet } from "./spreadsheetConverter";
+import type { XSpreadsheetCell, XSpreadsheetData, XSpreadsheetSheet } from "../types/spreadsheet";
+import type { WorkbookAssets } from "../types/workbookAssets";
+import { evaluateWorkbookFormula, formatFormulaValue, type FormulaScalar } from "./formulaEngine";
 
 export interface PrintPaperSize {
   id: string;
   name: string;
   widthMm: number;
   heightMm: number;
-  widthPx: number; // at 96 DPI
-  heightPx: number; // at 96 DPI
+  widthPx: number;
+  heightPx: number;
 }
 
 export const PRINT_PAPER_SIZES: PrintPaperSize[] = [
@@ -112,7 +114,7 @@ const DEFAULT_ROW_HEIGHT = 26;
 const DEFAULT_COL_WIDTH = 100;
 
 /**
- * Calculates the bounding range of non-empty content in a sheet.
+ * Calculates the bounding range of non-empty content (including in-cell images) in a sheet.
  */
 export function getSheetContentRange(sheet: XSpreadsheetSheet): CellRange {
   let minR = 0;
@@ -124,18 +126,19 @@ export function getSheetContentRange(sheet: XSpreadsheetSheet): CellRange {
   const rows = sheet.rows || {};
   Object.keys(rows).forEach((rKey) => {
     const r = parseInt(rKey, 10);
-    if (isNaN(r) || r === undefined) return;
+    if (isNaN(r)) return;
     const row = rows[r];
     if (!row || !row.cells) return;
 
     Object.keys(row.cells).forEach((cKey) => {
       const c = parseInt(cKey, 10);
-      if (isNaN(c) || c === undefined) return;
+      if (isNaN(c)) return;
       const cell = row.cells[c];
       if (
         cell &&
         ((cell.text !== undefined && cell.text !== null && cell.text !== "") ||
-          cell.value !== undefined)
+          cell.value !== undefined ||
+          Boolean(cell.image?.assetId))
       ) {
         if (!hasCells) {
           minR = r;
@@ -153,7 +156,6 @@ export function getSheetContentRange(sheet: XSpreadsheetSheet): CellRange {
     });
   });
 
-  // Account for merges that might extend beyond maxR/maxC
   if (sheet.merges && Array.isArray(sheet.merges)) {
     sheet.merges.forEach((mStr) => {
       try {
@@ -174,124 +176,56 @@ export function getSheetContentRange(sheet: XSpreadsheetSheet): CellRange {
 }
 
 /**
- * Evaluates formula string or extracts cell value for printing.
+ * Evaluates formula string or extracts cell value for printing via the unified formula engine.
  */
 export function getEvaluatedCellText(
   cell: XSpreadsheetCell | undefined,
   sheet: XSpreadsheetSheet,
-  evalCache: Map<string, string> = new Map(),
+  evalCache: Map<string, FormulaScalar> = new Map(),
+  allSheets?: XSpreadsheetData,
+  sheetIndex = 0,
 ): string {
   if (!cell) return "";
 
-  // If value is already resolved and not empty
+  const rawText = cell.text !== undefined && cell.text !== null ? String(cell.text).trim() : "";
+  if (rawText.startsWith("=")) {
+    const val = evaluateWorkbookFormula(
+      rawText,
+      allSheets ?? [sheet],
+      allSheets ? sheetIndex : 0,
+      evalCache,
+    );
+    return formatFormulaValue(val);
+  }
+
   if (cell.value !== undefined && cell.value !== null && cell.value !== "") {
     return String(cell.value);
   }
 
-  if (cell.text === undefined || cell.text === null) return "";
-  const textStr = String(cell.text).trim();
-
-  // If not a formula, return direct text
-  if (!textStr.startsWith("=")) {
-    return textStr;
-  }
-
-  // Formula evaluation fallback
-  const formula = textStr.slice(1).toUpperCase();
-  const cacheKey = `${sheet.name}:${textStr}`;
-  if (evalCache.has(cacheKey)) {
-    return evalCache.get(cacheKey)!;
-  }
-
-  const getCellVal = (r: number, c: number): number => {
-    const targetCell = sheet.rows?.[r]?.cells?.[c];
-    if (!targetCell) return 0;
-    const txt = getEvaluatedCellText(targetCell, sheet, evalCache);
-    const num = parseFloat(txt.replace(/[$,]/g, ""));
-    return isNaN(num) ? 0 : num;
-  };
-
-  try {
-    // 1. Basic SUM(A1:B5) or AVERAGE, MIN, MAX
-    const funcMatch = formula.match(/^(SUM|AVERAGE|MIN|MAX|COUNT)\(([^)]+)\)$/);
-    if (funcMatch) {
-      const fnName = funcMatch[1];
-      const arg = funcMatch[2];
-      const values: number[] = [];
-
-      arg.split(",").forEach((part) => {
-        const trimmed = part.trim();
-        if (trimmed.includes(":")) {
-          try {
-            const range = XLSX.utils.decode_range(trimmed);
-            for (let r = range.s.r; r <= range.e.r; r++) {
-              for (let c = range.s.c; c <= range.e.c; c++) {
-                values.push(getCellVal(r, c));
-              }
-            }
-          } catch {
-            // ignore
-          }
-        } else {
-          try {
-            const { r, c } = XLSX.utils.decode_cell(trimmed);
-            values.push(getCellVal(r, c));
-          } catch {
-            const n = parseFloat(trimmed);
-            if (!isNaN(n)) values.push(n);
-          }
-        }
-      });
-
-      let res = 0;
-      if (fnName === "SUM") {
-        res = values.reduce((a, b) => a + b, 0);
-      } else if (fnName === "AVERAGE") {
-        res = values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
-      } else if (fnName === "MIN") {
-        res = values.length ? Math.min(...values) : 0;
-      } else if (fnName === "MAX") {
-        res = values.length ? Math.max(...values) : 0;
-      } else if (fnName === "COUNT") {
-        res = values.length;
-      }
-
-      const formatted = Number.isInteger(res) ? String(res) : res.toFixed(2);
-      evalCache.set(cacheKey, formatted);
-      return formatted;
-    }
-
-    // 2. Simple binary operations: e.g. C5-B5, A1+B1, A1*1.05
-    const binaryMatch = formula.match(/^([A-Z]+[0-9]+)\s*([+\-*/])\s*([A-Z]+[0-9]+)$/);
-    if (binaryMatch) {
-      const c1 = XLSX.utils.decode_cell(binaryMatch[1]);
-      const op = binaryMatch[2];
-      const c2 = XLSX.utils.decode_cell(binaryMatch[3]);
-      const v1 = getCellVal(c1.r, c1.c);
-      const v2 = getCellVal(c2.r, c2.c);
-
-      let res = 0;
-      if (op === "+") res = v1 + v2;
-      else if (op === "-") res = v1 - v2;
-      else if (op === "*") res = v1 * v2;
-      else if (op === "/" && v2 !== 0) res = v1 / v2;
-
-      const formatted = Number.isInteger(res) ? String(res) : res.toFixed(2);
-      evalCache.set(cacheKey, formatted);
-      return formatted;
-    }
-  } catch {
-    // If formula parsing fails, return the formula text
-  }
-
-  evalCache.set(cacheKey, textStr);
-  return textStr;
+  return rawText;
 }
 
-/**
- * Builds HTML table style string for a given cell.
- */
-function buildCellStyleString(style: any, showGridlines: boolean, isHeaderRow: boolean): string {
+interface CellStyleLike {
+  border?: {
+    top?: [string, string];
+    bottom?: [string, string];
+    left?: [string, string];
+    right?: [string, string];
+  };
+  bgcolor?: string;
+  color?: string;
+  align?: string;
+  valign?: string;
+  font?: { name?: string; size?: number; bold?: boolean; italic?: boolean };
+  underline?: boolean;
+  strike?: boolean;
+}
+
+function buildCellStyleString(
+  style: CellStyleLike | null,
+  showGridlines: boolean,
+  isHeaderRow: boolean,
+): string {
   const styles: string[] = [
     "box-sizing: border-box",
     "overflow: hidden",
@@ -302,7 +236,6 @@ function buildCellStyleString(style: any, showGridlines: boolean, isHeaderRow: b
     "line-height: 1.25",
   ];
 
-  // Gridlines / Borders
   if (style?.border) {
     const b = style.border;
     if (b.top) styles.push(`border-top: ${b.top[0] || "1px"} solid ${b.top[1] || "#cbd5e1"}`);
@@ -317,33 +250,19 @@ function buildCellStyleString(style: any, showGridlines: boolean, isHeaderRow: b
     styles.push("border: 1px solid transparent");
   }
 
-  // Background color
   if (style?.bgcolor) {
     styles.push(`background-color: ${style.bgcolor}`);
   } else if (isHeaderRow) {
     styles.push("background-color: #f8fafc");
   }
 
-  // Text color
   if (style?.color) {
     styles.push(`color: ${style.color}`);
   }
 
-  // Text alignment
-  if (style?.align) {
-    styles.push(`text-align: ${style.align}`);
-  } else {
-    styles.push("text-align: left");
-  }
+  styles.push(`text-align: ${style?.align || "left"}`);
+  styles.push(`vertical-align: ${style?.valign || "middle"}`);
 
-  // Vertical alignment
-  if (style?.valign) {
-    styles.push(`vertical-align: ${style.valign}`);
-  } else {
-    styles.push("vertical-align: middle");
-  }
-
-  // Font properties
   if (style?.font) {
     const f = style.font;
     if (f.name) styles.push(`font-family: ${f.name}, system-ui, sans-serif`);
@@ -358,14 +277,38 @@ function buildCellStyleString(style: any, showGridlines: boolean, isHeaderRow: b
   return styles.join("; ");
 }
 
+function getOverlayOffsetPx(
+  sheet: XSpreadsheetSheet,
+  sri: number,
+  sci: number,
+  row: number,
+  col: number,
+  rowOffPx: number,
+  colOffPx: number,
+  scale: number,
+): { x: number; y: number } {
+  let x = colOffPx;
+  for (let c = sci; c < col; c++) {
+    x += sheet.cols?.[c]?.width || DEFAULT_COL_WIDTH;
+  }
+  let y = rowOffPx;
+  for (let r = sri; r < row; r++) {
+    y += sheet.rows?.[r]?.height || DEFAULT_ROW_HEIGHT;
+  }
+  return { x: x * scale, y: y * scale };
+}
+
 /**
- * Generates an array of RenderedPrintPage objects given workbook data and user print configuration.
+ * Generates an array of RenderedPrintPage objects given workbook data, print configuration,
+ * and optional caller-owned `assets` + `assetUrlMap` (zero ObjectURL leaks).
  */
 export function generatePrintPages(
   data: XSpreadsheetData,
   activeSheetIndex: number,
   selectedRange: CellRange | null,
   config: PrintConfig,
+  assets?: WorkbookAssets,
+  assetUrlMap?: ReadonlyMap<string, string>,
 ): RenderedPrintPage[] {
   const paper = PRINT_PAPER_SIZES.find((p) => p.id === config.paperSizeId) || PRINT_PAPER_SIZES[0];
 
@@ -390,30 +333,27 @@ export function generatePrintPages(
   const printableWidthPx = Math.max(100, paperWidthPx - 2 * marginPx);
   const printableHeightPx = Math.max(100, paperHeightPx - 2 * marginPx);
 
-  // Target sheets based on scope
-  const targetSheets: Array<{ sheet: XSpreadsheetSheet; range: CellRange }> = [];
+  const evalCache = new Map<string, FormulaScalar>();
+  const targetSheets: Array<{ sheet: XSpreadsheetSheet; sheetIndex: number; range: CellRange }> =
+    [];
 
   if (config.scope === "selection" && selectedRange) {
-    const currentSheet = data[activeSheetIndex] || data[0];
+    const idx = data[activeSheetIndex] ? activeSheetIndex : 0;
+    const currentSheet = data[idx];
     if (currentSheet) {
-      targetSheets.push({
-        sheet: currentSheet,
-        range: selectedRange,
-      });
+      targetSheets.push({ sheet: currentSheet, sheetIndex: idx, range: selectedRange });
     }
   } else if (config.scope === "workbook") {
-    data.forEach((sh) => {
-      targetSheets.push({
-        sheet: sh,
-        range: getSheetContentRange(sh),
-      });
+    data.forEach((sh, idx) => {
+      targetSheets.push({ sheet: sh, sheetIndex: idx, range: getSheetContentRange(sh) });
     });
   } else {
-    // 'active-sheet'
-    const currentSheet = data[activeSheetIndex] || data[0];
+    const idx = data[activeSheetIndex] ? activeSheetIndex : 0;
+    const currentSheet = data[idx];
     if (currentSheet) {
       targetSheets.push({
         sheet: currentSheet,
+        sheetIndex: idx,
         range: getSheetContentRange(currentSheet),
       });
     }
@@ -421,11 +361,10 @@ export function generatePrintPages(
 
   const allPages: RenderedPrintPage[] = [];
 
-  targetSheets.forEach(({ sheet, range }) => {
+  targetSheets.forEach(({ sheet, sheetIndex, range }) => {
     const { sri, sci, eri, eci } = range;
-    const styles = sheet.styles || [];
+    const styles = (sheet.styles || []) as CellStyleLike[];
 
-    // Calculate column widths
     const colWidths: number[] = [];
     let totalContentWidthPx = 0;
     for (let c = sci; c <= eci; c++) {
@@ -434,7 +373,6 @@ export function generatePrintPages(
       totalContentWidthPx += w;
     }
 
-    // Determine scale factor
     let scale = 1.0;
     if (config.scaleMode === "fit-width") {
       if (totalContentWidthPx > 0) {
@@ -453,25 +391,44 @@ export function generatePrintPages(
       }
     }
 
-    // Pre-calculate merged cells lookup
-    // Set of "r,c" coordinates that are absorbed by a merge from a previous cell
+    // Pre-index merges from both sheet.merges and cell.merge
     const absorbedCells = new Set<string>();
     const mergeSpans = new Map<string, [number, number]>();
 
+    const registerMerge = (r: number, c: number, rn: number, cn: number) => {
+      if (rn <= 0 && cn <= 0) return;
+      mergeSpans.set(`${r},${c}`, [rn, cn]);
+      for (let mr = r; mr <= r + rn; mr++) {
+        for (let mc = c; mc <= c + cn; mc++) {
+          if (mr === r && mc === c) continue;
+          absorbedCells.add(`${mr},${mc}`);
+        }
+      }
+    };
+
+    if (Array.isArray(sheet.merges)) {
+      for (const m of sheet.merges) {
+        try {
+          const decoded = XLSX.utils.decode_range(m);
+          registerMerge(
+            decoded.s.r,
+            decoded.s.c,
+            decoded.e.r - decoded.s.r,
+            decoded.e.c - decoded.s.c,
+          );
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     for (let r = sri; r <= eri; r++) {
+      const row = sheet.rows?.[r];
+      if (!row?.cells) continue;
       for (let c = sci; c <= eci; c++) {
-        const cell = sheet.rows?.[r]?.cells?.[c];
+        const cell = row.cells[c];
         if (cell?.merge && Array.isArray(cell.merge)) {
-          const [rn, cn] = cell.merge;
-          if (rn > 0 || cn > 0) {
-            mergeSpans.set(`${r},${c}`, [rn, cn]);
-            for (let mr = r; mr <= r + rn; mr++) {
-              for (let mc = c; mc <= c + cn; mc++) {
-                if (mr === r && mc === c) continue;
-                absorbedCells.add(`${mr},${mc}`);
-              }
-            }
-          }
+          registerMerge(r, c, cell.merge[0], cell.merge[1]);
         }
       }
     }
@@ -483,8 +440,6 @@ export function generatePrintPages(
 
     for (let r = sri; r <= eri; r++) {
       const rowHeight = (sheet.rows?.[r]?.height || DEFAULT_ROW_HEIGHT) * scale;
-
-      // If adding this row exceeds printable height (and chunk is not empty)
       if (
         config.scaleMode !== "fit-page" &&
         currentChunkHeight + rowHeight > printableHeightPx &&
@@ -503,8 +458,11 @@ export function generatePrintPages(
       pageRowChunks.push(currentChunk);
     }
 
-    // Build HTML for each page chunk
+    const sheetOverlays = assets?.overlaysBySheet?.[sheet.name] ?? [];
+
     pageRowChunks.forEach((chunkRows, chunkIdx) => {
+      const chunkStartRow = chunkRows[0];
+      const chunkEndRow = chunkRows[chunkRows.length - 1];
       let tableRowsHtml = "";
 
       chunkRows.forEach((r) => {
@@ -513,31 +471,62 @@ export function generatePrintPages(
 
         for (let c = sci; c <= eci; c++) {
           const coordKey = `${r},${c}`;
-          if (absorbedCells.has(coordKey)) {
-            // Covered by a merge
-            continue;
-          }
+          if (absorbedCells.has(coordKey)) continue;
 
           const cell = sheet.rows?.[r]?.cells?.[c];
           const style = cell && cell.style !== undefined ? styles[cell.style] : null;
-          const text = getEvaluatedCellText(cell, sheet);
           const cellStyleStr = buildCellStyleString(style, config.showGridlines, r === 0);
 
           let spanAttrs = "";
           if (mergeSpans.has(coordKey)) {
             const [rn, cn] = mergeSpans.get(coordKey)!;
-            // Only span within this page chunk vertically
-            const effectiveRn = Math.min(rn, chunkRows[chunkRows.length - 1] - r);
+            const effectiveRn = Math.min(rn, chunkEndRow - r);
             spanAttrs = ` rowspan="${effectiveRn + 1}" colspan="${cn + 1}"`;
           }
 
-          cellsHtml += `<td style="${cellStyleStr}"${spanAttrs}>${escapeHtml(text)}</td>`;
+          let innerHtml = "";
+          if (cell?.image?.assetId && assetUrlMap?.has(cell.image.assetId)) {
+            const src = assetUrlMap.get(cell.image.assetId)!;
+            const fit = cell.image.fit === "cover" ? "cover" : "contain";
+            const alt = escapeHtml(cell.image.altText || "Cell image");
+            innerHtml = `<img src="${escapeHtml(src)}" alt="${alt}" style="display:block;width:100%;height:100%;max-height:${Math.max(16, rowHeight - 4)}px;object-fit:${fit};" />`;
+          } else {
+            const text = getEvaluatedCellText(cell, sheet, evalCache, data, sheetIndex);
+            innerHtml = escapeHtml(text);
+          }
+
+          cellsHtml += `<td style="${cellStyleStr}"${spanAttrs}>${innerHtml}</td>`;
         }
 
         tableRowsHtml += `<tr style="height: ${rowHeight}px;">${cellsHtml}</tr>`;
       });
 
-      // Build colgroup
+      // Floating images & textboxes anchored in this page chunk
+      let overlaysHtml = "";
+      for (const ov of sheetOverlays) {
+        if (ov.from.row < chunkStartRow || ov.from.row > chunkEndRow) continue;
+        const pos = getOverlayOffsetPx(
+          sheet,
+          chunkStartRow,
+          sci,
+          ov.from.row,
+          ov.from.col,
+          ov.from.rowOffPx,
+          ov.from.colOffPx,
+          scale,
+        );
+        const w = ov.widthPx * scale;
+        const h = ov.heightPx * scale;
+        if (ov.kind === "image") {
+          const url = assetUrlMap?.get(ov.assetId);
+          if (!url) continue;
+          overlaysHtml += `<img src="${escapeHtml(url)}" alt="${escapeHtml(ov.altText)}" style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;object-fit:contain;z-index:${ov.zIndex};" />`;
+        } else {
+          const s = ov.style;
+          overlaysHtml += `<div style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;background:${escapeHtml(s.bgColor)};border:${s.borderWidth}px solid ${escapeHtml(s.borderColor)};color:${escapeHtml(s.textColor)};font-size:${s.fontSizePx * scale}px;font-weight:${s.fontWeight};text-align:${s.textAlign};border-radius:${s.borderRadiusPx * scale}px;padding:${6 * scale}px;white-space:pre-wrap;overflow:hidden;box-sizing:border-box;z-index:${ov.zIndex};">${escapeHtml(ov.text)}</div>`;
+        }
+      }
+
       let colgroupHtml = "";
       colWidths.forEach((w) => {
         colgroupHtml += `<col style="width: ${w * scale}px;" />`;
@@ -550,11 +539,12 @@ export function generatePrintPages(
             <span>${escapeHtml(sheet.name)}</span>
             <span>Page ${chunkIdx + 1} of ${pageRowChunks.length}</span>
           </div>
-          <div style="flex: 1; min-height: 0; overflow: hidden;">
+          <div style="flex: 1; min-height: 0; overflow: hidden; position: relative;">
             <table style="border-collapse: collapse; table-layout: fixed; width: ${tableWidth}px; background: white; font-family: system-ui, -apple-system, sans-serif;">
               <colgroup>${colgroupHtml}</colgroup>
               <tbody>${tableRowsHtml}</tbody>
             </table>
+            ${overlaysHtml}
           </div>
         </div>
       `;
@@ -562,7 +552,7 @@ export function generatePrintPages(
       allPages.push({
         sheetName: sheet.name,
         pageIndex: allPages.length + 1,
-        totalPages: 0, // will be patched below
+        totalPages: 0,
         html: pageHtml,
         widthPx: paperWidthPx,
         heightPx: paperHeightPx,
@@ -571,7 +561,6 @@ export function generatePrintPages(
     });
   });
 
-  // Patch totalPages
   const total = allPages.length;
   allPages.forEach((p) => {
     p.totalPages = total;
@@ -582,6 +571,7 @@ export function generatePrintPages(
 
 /**
  * Triggers native browser printing using a temporary invisible iframe with @page styling.
+ * Awaits `img.decode()` before printing and cleans up on `afterprint` with a 60s fallback.
  */
 export function triggerIframePrint(pages: RenderedPrintPage[], config: PrintConfig): void {
   const paper = PRINT_PAPER_SIZES.find((p) => p.id === config.paperSizeId) || PRINT_PAPER_SIZES[0];
@@ -604,8 +594,9 @@ export function triggerIframePrint(pages: RenderedPrintPage[], config: PrintConf
 
   document.body.appendChild(iframe);
 
-  const doc = iframe.contentWindow?.document;
-  if (!doc) return;
+  const win = iframe.contentWindow;
+  const doc = win?.document;
+  if (!win || !doc) return;
 
   const pagesHtml = pages
     .map(
@@ -658,21 +649,32 @@ export function triggerIframePrint(pages: RenderedPrintPage[], config: PrintConf
   `);
   doc.close();
 
-  // Allow styles and DOM to settle before calling print
-  setTimeout(() => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } catch (err) {
-      console.error("Print iframe error:", err);
-    } finally {
-      setTimeout(() => {
-        if (iframe.parentNode) {
-          document.body.removeChild(iframe);
-        }
-      }, 3000);
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (iframe.parentNode) {
+      document.body.removeChild(iframe);
     }
-  }, 250);
+  };
+
+  win.addEventListener("afterprint", cleanup, { once: true });
+  const fallbackTimer = window.setTimeout(cleanup, 60_000);
+
+  const images = Array.from(doc.images);
+  void Promise.allSettled(
+    images.map((img) =>
+      typeof img.decode === "function" ? img.decode().catch(() => undefined) : Promise.resolve(),
+    ),
+  ).then(() => {
+    try {
+      win.focus();
+      win.print();
+    } catch {
+      window.clearTimeout(fallbackTimer);
+      cleanup();
+    }
+  });
 }
 
 function escapeHtml(str: string): string {
