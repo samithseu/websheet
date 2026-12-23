@@ -17,6 +17,7 @@ export type {
 
 import {
   SUPPORTED_FORMULA_NAMES,
+  adaptSheetsToFormulaSources,
   evaluateWorkbookFormula,
   formatFormulaValue,
   type FormulaScalar,
@@ -25,6 +26,23 @@ import { extractAssetsFromXlsxBuffer, injectAssetsIntoXlsxBuffer } from "./ooxml
 import { createEmptyWorkbookAssets, type WorkbookAssets } from "../types/workbookAssets";
 
 export { SUPPORTED_FORMULA_NAMES };
+
+const QUOTED_STRING_LITERAL_RE = /"(?:[^"\\]|\\.|"")*"/g;
+const FORMULA_FN_CALL_RE = /([A-Za-z0-9_.]+)\s*\(/g;
+const OPERAND_AWAITING_CHARS: ReadonlySet<string> = new Set([
+  "(",
+  ",",
+  ":",
+  "+",
+  "-",
+  "*",
+  "/",
+  "^",
+  "&",
+  "=",
+  "<",
+  ">",
+]);
 
 /**
  * Checks whether all functions and syntax in a formula string are supported
@@ -42,9 +60,13 @@ export function isFormulaSupportedByGrid(formula: string): boolean {
   // Array formula syntax is not supported by the scalar evaluator
   if (expr.startsWith("{") || expr.endsWith("}")) return false;
 
+  // Strip quoted string literals before checking function call tokens
+  const sanitized = expr.replace(QUOTED_STRING_LITERAL_RE, '""');
+
   // Verify every function call belongs to the unified engine's catalog
-  const fnMatches = Array.from(expr.matchAll(/([A-Za-z0-9_.]+)\s*\(/g));
-  for (const match of fnMatches) {
+  FORMULA_FN_CALL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = FORMULA_FN_CALL_RE.exec(sanitized)) !== null) {
     const fnName = match[1].toUpperCase();
     if (!SUPPORTED_FORMULA_NAMES.has(fnName)) {
       return false;
@@ -92,7 +114,7 @@ export function isFormulaAwaitingOperand(formula: string): boolean {
   const trimmed = formula.trimEnd();
   if (trimmed === "=") return true;
   const lastChar = trimmed[trimmed.length - 1];
-  return ["(", ",", ":", "+", "-", "*", "/", "^", "&", "=", "<", ">"].includes(lastChar);
+  return OPERAND_AWAITING_CHARS.has(lastChar);
 }
 
 /**
@@ -104,6 +126,17 @@ export function normalizeSpreadsheetData(data: XSpreadsheetData): XSpreadsheetDa
   return data.map((sheet) => {
     const merges = new Set<string>(sheet.merges || []);
     const rows = { ...(sheet.rows || {}) };
+    const clonedRows = new Set<number>();
+
+    const ensureClonedRow = (r: number) => {
+      if (!rows[r]) {
+        rows[r] = { cells: {} };
+        clonedRows.add(r);
+      } else if (!clonedRows.has(r)) {
+        rows[r] = { ...rows[r], cells: { ...(rows[r].cells || {}) } };
+        clonedRows.add(r);
+      }
+    };
 
     // 1. Scan rows for cells with cell.merge and ensure they are recorded in merges
     Object.keys(rows).forEach((rKey) => {
@@ -140,11 +173,7 @@ export function normalizeSpreadsheetData(data: XSpreadsheetData): XSpreadsheetDa
         const cn = eci - sci;
 
         if (rn >= 0 && cn >= 0 && (rn > 0 || cn > 0)) {
-          if (!rows[sri]) {
-            rows[sri] = { cells: {} };
-          } else {
-            rows[sri] = { ...rows[sri], cells: { ...(rows[sri].cells || {}) } };
-          }
+          ensureClonedRow(sri);
           if (!rows[sri].cells[sci]) {
             rows[sri].cells[sci] = { text: "" };
           }
@@ -155,10 +184,11 @@ export function normalizeSpreadsheetData(data: XSpreadsheetData): XSpreadsheetDa
 
           // Remove subordinate cells within the merge range
           for (let r = sri; r <= eri; r++) {
+            if (!rows[r]?.cells) continue;
             for (let c = sci; c <= eci; c++) {
               if (r === sri && c === sci) continue;
-              if (rows[r]?.cells?.[c]) {
-                rows[r] = { ...rows[r], cells: { ...rows[r].cells } };
+              if (rows[r].cells[c]) {
+                ensureClonedRow(r);
                 delete rows[r].cells[c];
               }
             }
@@ -180,7 +210,10 @@ export function normalizeSpreadsheetData(data: XSpreadsheetData): XSpreadsheetDa
 /**
  * Converts a SheetJS Workbook into x-data-spreadsheet JSON format
  */
-export function workbookToXSpreadsheet(wb: XLSX.WorkBook): XSpreadsheetData {
+export function workbookToXSpreadsheet(
+  wb: XLSX.WorkBook,
+  options?: { skipNormalize?: boolean },
+): XSpreadsheetData {
   const out: XSpreadsheetData = [];
 
   if (!wb || !wb.SheetNames || wb.SheetNames.length === 0) {
@@ -205,45 +238,73 @@ export function workbookToXSpreadsheet(wb: XLSX.WorkBook): XSpreadsheetData {
       return;
     }
 
-    // Safely decode range or default
-    let range: XLSX.Range;
-    try {
-      range = XLSX.utils.decode_range(ws["!ref"]);
-    } catch {
-      range = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
-    }
-
-    // Determine actual cell bounds by scanning cell keys to protect against bloated !ref (e.g. A1:XFD1048576)
-    let actualMinR = range.s.r;
-    let actualMaxR = range.s.r;
-    let actualMinC = range.s.c;
-    let actualMaxC = range.s.c;
+    // Populate cells directly from sparse worksheet keys (protects against bloated !ref)
+    let actualMaxR = 0;
+    let actualMaxC = 0;
     let hasAnyCell = false;
 
     const cellKeys = Object.keys(ws);
     for (const key of cellKeys) {
       if (key.charCodeAt(0) === 33) continue; // skip '!' keys like !ref, !cols, !merges
+      const cell = ws[key];
+      if (cell === undefined || cell === null) continue;
+
+      let r: number;
+      let c: number;
       try {
         const decoded = XLSX.utils.decode_cell(key);
-        if (!hasAnyCell) {
-          actualMinR = actualMaxR = decoded.r;
-          actualMinC = actualMaxC = decoded.c;
-          hasAnyCell = true;
-        } else {
-          if (decoded.r < actualMinR) actualMinR = decoded.r;
-          if (decoded.r > actualMaxR) actualMaxR = decoded.r;
-          if (decoded.c < actualMinC) actualMinC = decoded.c;
-          if (decoded.c > actualMaxC) actualMaxC = decoded.c;
-        }
+        r = decoded.r;
+        c = decoded.c;
       } catch {
-        // ignore invalid keys
+        continue; // ignore invalid keys
       }
+      if (r < 0 || c < 0) continue;
+
+      if (!hasAnyCell) {
+        actualMaxR = r;
+        actualMaxC = c;
+        hasAnyCell = true;
+      } else {
+        if (r > actualMaxR) actualMaxR = r;
+        if (c > actualMaxC) actualMaxC = c;
+      }
+
+      let cellText = "";
+      let cellFormula: string | undefined;
+
+      // Check for formula
+      if (cell.f) {
+        if (isFormulaSupportedByGrid(cell.f)) {
+          cellText = "=" + cell.f;
+        } else {
+          // Formula unsupported or complex for x-data-spreadsheet engine
+          // Render cached calculated value to prevent canvas rendering crashes
+          cellFormula = cell.f;
+          if (cell.w !== undefined) {
+            cellText = String(cell.w);
+          } else if (cell.v !== undefined) {
+            cellText = String(cell.v);
+          } else {
+            cellText = "";
+          }
+        }
+      } else if (cell.w !== undefined) {
+        cellText = String(cell.w);
+      } else if (cell.v !== undefined) {
+        cellText = String(cell.v);
+      }
+
+      if (!sheet.rows[r]) {
+        sheet.rows[r] = { cells: {} };
+      }
+      sheet.rows[r].cells[c] = {
+        text: cellText,
+        value: cell.v !== undefined ? cell.v : cellText,
+        ...(cellFormula ? { formula: cellFormula } : {}),
+      };
     }
 
-    // Bound the iteration range to actual used cells
-    const effectiveMinR = hasAnyCell ? Math.max(0, actualMinR) : 0;
     const effectiveMaxR = hasAnyCell ? actualMaxR : 0;
-    const effectiveMinC = hasAnyCell ? Math.max(0, actualMinC) : 0;
     const effectiveMaxC = hasAnyCell ? actualMaxC : 0;
 
     // Handle column widths (prune beyond used range to avoid Excel 16,384 column bloat)
@@ -283,58 +344,6 @@ export function workbookToXSpreadsheet(wb: XLSX.WorkBook): XSpreadsheetData {
       });
     }
 
-    // Map cells
-    for (let r = effectiveMinR; r <= effectiveMaxR; ++r) {
-      let rowHasCells = false;
-      const rowCells: { [colIndex: number]: XSpreadsheetCell } = {};
-
-      for (let c = effectiveMinC; c <= effectiveMaxC; ++c) {
-        const cellCoord = XLSX.utils.encode_cell({ r, c });
-        const cell = ws[cellCoord];
-
-        if (cell !== undefined && cell !== null) {
-          rowHasCells = true;
-          let cellText = "";
-          let cellFormula: string | undefined;
-
-          // Check for formula
-          if (cell.f) {
-            if (isFormulaSupportedByGrid(cell.f)) {
-              cellText = "=" + cell.f;
-            } else {
-              // Formula unsupported or complex for x-data-spreadsheet engine
-              // Render cached calculated value to prevent canvas rendering crashes
-              cellFormula = cell.f;
-              if (cell.w !== undefined) {
-                cellText = String(cell.w);
-              } else if (cell.v !== undefined) {
-                cellText = String(cell.v);
-              } else {
-                cellText = "";
-              }
-            }
-          } else if (cell.w !== undefined) {
-            cellText = String(cell.w);
-          } else if (cell.v !== undefined) {
-            cellText = String(cell.v);
-          }
-
-          rowCells[c] = {
-            text: cellText,
-            value: cell.v !== undefined ? cell.v : cellText,
-            ...(cellFormula ? { formula: cellFormula } : {}),
-          };
-        }
-      }
-
-      if (rowHasCells || (sheet.rows[r] && sheet.rows[r].height)) {
-        if (!sheet.rows[r]) {
-          sheet.rows[r] = { cells: {} };
-        }
-        sheet.rows[r].cells = { ...sheet.rows[r].cells, ...rowCells };
-      }
-    }
-
     // Set row length to at least the max row
     sheet.rows.len = Math.max(100, effectiveMaxR + 20);
     if (sheet.cols) {
@@ -344,7 +353,8 @@ export function workbookToXSpreadsheet(wb: XLSX.WorkBook): XSpreadsheetData {
     out.push(sheet);
   });
 
-  return normalizeSpreadsheetData(out.length > 0 ? out : [createEmptySheet("Sheet1")]);
+  const result = out.length > 0 ? out : [createEmptySheet("Sheet1")];
+  return options?.skipNormalize ? result : normalizeSpreadsheetData(result);
 }
 
 /**
@@ -360,6 +370,8 @@ export function xSpreadsheetToWorkbook(sdata: XSpreadsheetData): XLSX.WorkBook {
     XLSX.utils.book_append_sheet(wb, ws, "Sheet1");
     return wb;
   }
+
+  const formulaSources = adaptSheetsToFormulaSources(normalizedData);
 
   normalizedData.forEach((sheet, sheetIdx) => {
     const ws: XLSX.WorkSheet = {};
@@ -414,7 +426,7 @@ export function xSpreadsheetToWorkbook(sdata: XSpreadsheetData): XLSX.WorkBook {
             hasDirectFormula &&
             (cachedVal === undefined || cachedVal === null || cachedVal === "")
           ) {
-            const evaluated = evaluateWorkbookFormula(textStr, normalizedData, sheetIdx, evalCache);
+            const evaluated = evaluateWorkbookFormula(textStr, formulaSources, sheetIdx, evalCache);
             if (typeof evaluated === "object" && evaluated !== null && "error" in evaluated) {
               cachedVal = evaluated.error;
             } else {
@@ -571,8 +583,9 @@ export async function readSpreadsheetPackage(file: File | Blob): Promise<{
     cellNF: true,
     cellDates: true,
   });
-  const baseSheets = workbookToXSpreadsheet(wb);
-  if (!isZipBuffer(arrayBuffer)) {
+  const isZip = isZipBuffer(arrayBuffer);
+  const baseSheets = workbookToXSpreadsheet(wb, { skipNormalize: isZip });
+  if (!isZip) {
     return { sheets: baseSheets, assets: createEmptyWorkbookAssets(), warnings: [] };
   }
   const { sheets, assets, warnings } = await extractAssetsFromXlsxBuffer(

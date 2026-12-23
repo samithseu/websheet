@@ -134,18 +134,24 @@ function parseJpegDimensions(bytes: Uint8Array): { width: number; height: number
   return null;
 }
 
-function inferImageDimensions(bytes: Uint8Array, ext: ImageExt): { width: number; height: number } {
+function tryInferImageDimensions(
+  bytes: Uint8Array,
+  ext: ImageExt,
+): { width: number; height: number } | null {
   if (ext === "png") {
-    const d = parsePngDimensions(bytes);
-    if (d) return d;
-  } else if (ext === "gif") {
-    const d = parseGifDimensions(bytes);
-    if (d) return d;
-  } else if (ext === "jpeg") {
-    const d = parseJpegDimensions(bytes);
-    if (d) return d;
+    return parsePngDimensions(bytes);
   }
-  return { width: 240, height: 180 };
+  if (ext === "gif") {
+    return parseGifDimensions(bytes);
+  }
+  if (ext === "jpeg") {
+    return parseJpegDimensions(bytes);
+  }
+  return null;
+}
+
+function inferImageDimensions(bytes: Uint8Array, ext: ImageExt): { width: number; height: number } {
+  return tryInferImageDimensions(bytes, ext) ?? { width: 240, height: 180 };
 }
 
 async function measureImageDimensions(
@@ -153,7 +159,11 @@ async function measureImageDimensions(
   mimeType: AllowedImageMime,
   ext: ImageExt,
 ): Promise<{ width: number; height: number }> {
-  const headerDims = inferImageDimensions(bytes, ext);
+  const parsedDims = tryInferImageDimensions(bytes, ext);
+  if (parsedDims) {
+    return parsedDims;
+  }
+  const headerDims = { width: 240, height: 180 };
   if (
     typeof Image === "undefined" ||
     typeof URL === "undefined" ||
@@ -251,12 +261,34 @@ function parseXml(xmlText: string): Document | null {
   }
 }
 
+let supportsWildcardNs: boolean | null = null;
+
+function canUseWildcardNs(): boolean {
+  if (supportsWildcardNs !== null) return supportsWildcardNs;
+  if (typeof DOMParser === "undefined") {
+    supportsWildcardNs = false;
+    return false;
+  }
+  try {
+    const probe = new DOMParser().parseFromString('<a xmlns="urn:p"><b/></a>', "application/xml");
+    supportsWildcardNs = probe.getElementsByTagNameNS("*", "b").length === 1;
+  } catch {
+    supportsWildcardNs = false;
+  }
+  return supportsWildcardNs;
+}
+
 function getByLocalName(root: Document | Element, localName: string): Element[] {
+  if (canUseWildcardNs()) {
+    return Array.from(root.getElementsByTagNameNS("*", localName));
+  }
+  // Fallback for DOM implementations where getElementsByTagNameNS("*", ...) is broken (e.g. happy-dom)
   const out: Element[] = [];
   const all = root.getElementsByTagName("*");
+  const suffix = `:${localName}`;
   for (let i = 0; i < all.length; i++) {
     const el = all[i];
-    if (el.localName === localName || el.tagName.endsWith(`:${localName}`)) {
+    if (el.localName === localName || el.tagName.endsWith(suffix)) {
       out.push(el);
     }
   }
@@ -559,22 +591,25 @@ export async function extractAssetsFromXlsxBuffer(
       sheetPathByName.get(sheetName) ?? `/xl/worksheets/sheet${sheetIdx + 1}.xml`;
     let nextRows = sheet.rows;
     let mutatedSheet = false;
+    const clonedRows = new Set<number>();
 
     const ensureCellRow = (r: number) => {
       if (!mutatedSheet) {
         nextRows = { ...sheet.rows };
         mutatedSheet = true;
       }
-      const prevRow = nextRows[r];
-      const nextCells = prevRow ? { ...prevRow.cells } : {};
-      nextRows[r] = { ...(prevRow || {}), cells: nextCells };
-      return nextCells;
+      if (!clonedRows.has(r)) {
+        const prevRow = nextRows[r];
+        nextRows[r] = { ...(prevRow || {}), cells: prevRow ? { ...prevRow.cells } : {} };
+        clonedRows.add(r);
+      }
+      return nextRows[r].cells;
     };
 
     // 4a. Excel 365 vm attribute on <c> nodes
     if (vmToAssetId.size > 0) {
       const sheetXml = readCfbText(cfb, sheetXmlPath);
-      if (sheetXml) {
+      if (sheetXml && sheetXml.includes("vm=")) {
         const sheetDoc = parseXml(sheetXml);
         if (sheetDoc) {
           for (const cEl of getByLocalName(sheetDoc, "c")) {
@@ -845,25 +880,87 @@ function insertDrawingElement(xml: string, rid: string): string {
   return xml.replace("</worksheet>", `${tag}</worksheet>`);
 }
 
+const CELL_OPEN_TAG_RE = /<c(?=\s)([^>]*?)(\/?>)/g;
+const CELL_REF_ATTR_RE = /\br="([^"]+)"/;
+const CELL_TYPE_ATTR_RE = /\bt="[^"]*"/;
+const CELL_VM_ATTR_RE = /\bvm="[^"]*"/;
+const ROW_ELEMENT_RE = /(<row(?=\s)[^>]*?\br="(\d+)"[^>]*?)(\/>|>([\s\S]*?)<\/row>)/g;
+const CELL_REF_ROW_RE = /(\d+)$/;
+
 /**
- * Sets `t="e" vm="N"` on `<c r="A1">` in worksheet XML, inserting `<c>` + `<row>`
- * when the cell is empty (e.g. an image-only cell).
+ * Single-pass patcher setting `t="e" vm="N"` on matching `<c r="...">` tags in
+ * worksheet XML (strictly matching `<c(?=\s)` so `<col>`/`<cols>` are never
+ * touched, preserving self-closing `/>` vs opening `>` endings), and inserting
+ * `<c>` + `<row>` elements for empty/missing cells (e.g. image-only cells).
  */
-function patchCellVm(xml: string, cellRef: string, rowIdx1Based: number, vm: number): string {
-  const existingRe = new RegExp(`<c\\s+[^>]*r="${cellRef}"[^>]*(?:/>|>[\\s\\S]*?</c>)`);
-  const vmCell = `<c r="${cellRef}" t="e" vm="${vm}"><v>#VALUE!</v></c>`;
-  if (existingRe.test(xml)) {
-    return xml.replace(existingRe, vmCell);
+function patchSheetCellVms(xml: string, vmByCellRef: ReadonlyMap<string, number>): string {
+  if (vmByCellRef.size === 0) return xml;
+
+  const patchedRefs = new Set<string>();
+  CELL_OPEN_TAG_RE.lastIndex = 0;
+  let out = xml.replace(CELL_OPEN_TAG_RE, (match, rawAttrs: string, ending: string) => {
+    const refMatch = CELL_REF_ATTR_RE.exec(rawAttrs);
+    if (!refMatch) return match;
+    const ref = refMatch[1];
+    const vm = vmByCellRef.get(ref);
+    if (vm === undefined) return match;
+
+    patchedRefs.add(ref);
+    let attrs = rawAttrs.trimEnd();
+    if (CELL_TYPE_ATTR_RE.test(attrs)) {
+      attrs = attrs.replace(CELL_TYPE_ATTR_RE, 't="e"');
+    } else {
+      attrs += ' t="e"';
+    }
+    if (CELL_VM_ATTR_RE.test(attrs)) {
+      attrs = attrs.replace(CELL_VM_ATTR_RE, `vm="${vm}"`);
+    } else {
+      attrs += ` vm="${vm}"`;
+    }
+    return `<c${attrs}${ending}`;
+  });
+
+  if (patchedRefs.size < vmByCellRef.size) {
+    const missingByRow = new Map<number, string[]>();
+    for (const [ref, vm] of vmByCellRef.entries()) {
+      if (patchedRefs.has(ref)) continue;
+      const rowMatch = CELL_REF_ROW_RE.exec(ref);
+      if (!rowMatch) continue;
+      const rowIdx1Based = parseInt(rowMatch[1], 10);
+      const list = missingByRow.get(rowIdx1Based) ?? [];
+      list.push(`<c r="${ref}" t="e" vm="${vm}"><v>#VALUE!</v></c>`);
+      missingByRow.set(rowIdx1Based, list);
+    }
+
+    if (missingByRow.size > 0) {
+      const patchedRows = new Set<number>();
+      ROW_ELEMENT_RE.lastIndex = 0;
+      out = out.replace(
+        ROW_ELEMENT_RE,
+        (match, openPart: string, rowNumStr: string, tail: string, inner?: string) => {
+          const rowNum = parseInt(rowNumStr, 10);
+          const cellsToInsert = missingByRow.get(rowNum);
+          if (!cellsToInsert) return match;
+          patchedRows.add(rowNum);
+          if (tail === "/>") {
+            return `${openPart}>${cellsToInsert.join("")}</row>`;
+          }
+          return `${openPart}>${inner ?? ""}${cellsToInsert.join("")}</row>`;
+        },
+      );
+
+      const newRowsXml: string[] = [];
+      for (const [rowNum, cellsToInsert] of missingByRow.entries()) {
+        if (patchedRows.has(rowNum)) continue;
+        newRowsXml.push(`<row r="${rowNum}">${cellsToInsert.join("")}</row>`);
+      }
+      if (newRowsXml.length > 0) {
+        out = out.replace("</sheetData>", `${newRowsXml.join("")}</sheetData>`);
+      }
+    }
   }
-  const rowRe = new RegExp(`(<row\\s+[^>]*r="${rowIdx1Based}"[^>]*>)([\\s\\S]*?)(</row>)`);
-  if (rowRe.test(xml)) {
-    return xml.replace(rowRe, `$1$2${vmCell}$3`);
-  }
-  const selfClosingRowRe = new RegExp(`<row\\s+[^>]*r="${rowIdx1Based}"[^>]*/>`);
-  if (selfClosingRowRe.test(xml)) {
-    return xml.replace(selfClosingRowRe, `<row r="${rowIdx1Based}">${vmCell}</row>`);
-  }
-  return xml.replace("</sheetData>", `<row r="${rowIdx1Based}">${vmCell}</row></sheetData>`);
+
+  return out;
 }
 
 function patchContentTypes(
@@ -1119,13 +1216,15 @@ export function injectAssetsIntoXlsxBuffer(
     let vmSeq = 1;
     for (const [sIdx, entries] of entriesBySheet.entries()) {
       const sheetPath = sheetPaths[sIdx];
-      let sheetXml = readCfbText(cfb, sheetPath);
+      const sheetXml = readCfbText(cfb, sheetPath);
       if (!sheetXml) continue;
+      const vmByCellRef = new Map<string, number>();
       for (const entry of entries) {
         const ref = XLSX.utils.encode_cell({ r: entry.row, c: entry.col });
-        sheetXml = patchCellVm(sheetXml, ref, entry.row + 1, vmSeq++);
+        vmByCellRef.set(ref, vmSeq++);
       }
-      XLSX.CFB.utils.cfb_add(cfb, sheetPath, encoder.encode(sheetXml));
+      const patchedXml = patchSheetCellVms(sheetXml, vmByCellRef);
+      XLSX.CFB.utils.cfb_add(cfb, sheetPath, encoder.encode(patchedXml));
     }
   }
 

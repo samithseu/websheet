@@ -1,7 +1,13 @@
 import * as XLSX from "xlsx";
 import type { XSpreadsheetCell, XSpreadsheetData, XSpreadsheetSheet } from "../types/spreadsheet";
 import type { WorkbookAssets } from "../types/workbookAssets";
-import { evaluateWorkbookFormula, formatFormulaValue, type FormulaScalar } from "./formulaEngine";
+import {
+  adaptSheetsToFormulaSources,
+  evaluateWorkbookFormula,
+  formatFormulaValue,
+  type FormulaScalar,
+  type FormulaSheetSource,
+} from "./formulaEngine";
 
 export interface PrintPaperSize {
   id: string;
@@ -182,7 +188,7 @@ export function getEvaluatedCellText(
   cell: XSpreadsheetCell | undefined,
   sheet: XSpreadsheetSheet,
   evalCache: Map<string, FormulaScalar> = new Map(),
-  allSheets?: XSpreadsheetData,
+  allSheets?: XSpreadsheetData | ReadonlyArray<FormulaSheetSource>,
   sheetIndex = 0,
 ): string {
   if (!cell) return "";
@@ -278,23 +284,22 @@ function buildCellStyleString(
 }
 
 function getOverlayOffsetPx(
-  sheet: XSpreadsheetSheet,
+  rowOffsets: readonly number[],
+  colOffsets: readonly number[],
   sri: number,
   sci: number,
+  chunkStartRow: number,
   row: number,
   col: number,
   rowOffPx: number,
   colOffPx: number,
   scale: number,
 ): { x: number; y: number } {
-  let x = colOffPx;
-  for (let c = sci; c < col; c++) {
-    x += sheet.cols?.[c]?.width || DEFAULT_COL_WIDTH;
-  }
-  let y = rowOffPx;
-  for (let r = sri; r < row; r++) {
-    y += sheet.rows?.[r]?.height || DEFAULT_ROW_HEIGHT;
-  }
+  const colIdx = Math.max(0, Math.min(colOffsets.length - 1, col - sci));
+  const rowIdx = Math.max(0, Math.min(rowOffsets.length - 1, row - sri));
+  const chunkRowIdx = Math.max(0, Math.min(rowOffsets.length - 1, chunkStartRow - sri));
+  const x = colOffPx + colOffsets[colIdx];
+  const y = rowOffPx + (rowOffsets[rowIdx] - rowOffsets[chunkRowIdx]);
   return { x: x * scale, y: y * scale };
 }
 
@@ -334,6 +339,7 @@ export function generatePrintPages(
   const printableHeightPx = Math.max(100, paperHeightPx - 2 * marginPx);
 
   const evalCache = new Map<string, FormulaScalar>();
+  const formulaSources = adaptSheetsToFormulaSources(data);
   const targetSheets: Array<{ sheet: XSpreadsheetSheet; sheetIndex: number; range: CellRange }> =
     [];
 
@@ -366,11 +372,23 @@ export function generatePrintPages(
     const styles = (sheet.styles || []) as CellStyleLike[];
 
     const colWidths: number[] = [];
+    const colOffsets: number[] = [0];
     let totalContentWidthPx = 0;
     for (let c = sci; c <= eci; c++) {
       const w = sheet.cols?.[c]?.width || DEFAULT_COL_WIDTH;
       colWidths.push(w);
       totalContentWidthPx += w;
+      colOffsets.push(totalContentWidthPx);
+    }
+
+    const rowHeights: number[] = [];
+    const rowOffsets: number[] = [0];
+    let totalContentHeightPx = 0;
+    for (let r = sri; r <= eri; r++) {
+      const h = sheet.rows?.[r]?.height || DEFAULT_ROW_HEIGHT;
+      rowHeights.push(h);
+      totalContentHeightPx += h;
+      rowOffsets.push(totalContentHeightPx);
     }
 
     let scale = 1.0;
@@ -379,10 +397,6 @@ export function generatePrintPages(
         scale = printableWidthPx / totalContentWidthPx;
       }
     } else if (config.scaleMode === "fit-page") {
-      let totalContentHeightPx = 0;
-      for (let r = sri; r <= eri; r++) {
-        totalContentHeightPx += sheet.rows?.[r]?.height || DEFAULT_ROW_HEIGHT;
-      }
       if (totalContentWidthPx > 0 && totalContentHeightPx > 0) {
         scale = Math.min(
           printableWidthPx / totalContentWidthPx,
@@ -394,10 +408,17 @@ export function generatePrintPages(
     // Pre-index merges from both sheet.merges and cell.merge
     const absorbedCells = new Set<string>();
     const mergeSpans = new Map<string, [number, number]>();
+    const verticalMerges: Array<{ originR: number; originC: number; endR: number; cn: number }> =
+      [];
 
     const registerMerge = (r: number, c: number, rn: number, cn: number) => {
       if (rn <= 0 && cn <= 0) return;
-      mergeSpans.set(`${r},${c}`, [rn, cn]);
+      const key = `${r},${c}`;
+      if (mergeSpans.has(key)) return;
+      mergeSpans.set(key, [rn, cn]);
+      if (rn > 0) {
+        verticalMerges.push({ originR: r, originC: c, endR: r + rn, cn });
+      }
       for (let mr = r; mr <= r + rn; mr++) {
         for (let mc = c; mc <= c + cn; mc++) {
           if (mr === r && mc === c) continue;
@@ -433,13 +454,17 @@ export function generatePrintPages(
       }
     }
 
+    const hasAbsorbedCells = absorbedCells.size > 0;
+    const hasMergeSpans = mergeSpans.size > 0;
+    const styleStrCache = new Map<string, string>();
+
     // Paginator: group rows into pages
     const pageRowChunks: number[][] = [];
     let currentChunk: number[] = [];
     let currentChunkHeight = 0;
 
     for (let r = sri; r <= eri; r++) {
-      const rowHeight = (sheet.rows?.[r]?.height || DEFAULT_ROW_HEIGHT) * scale;
+      const rowHeight = rowHeights[r - sri] * scale;
       if (
         config.scaleMode !== "fit-page" &&
         currentChunkHeight + rowHeight > printableHeightPx &&
@@ -465,20 +490,60 @@ export function generatePrintPages(
       const chunkEndRow = chunkRows[chunkRows.length - 1];
       let tableRowsHtml = "";
 
+      const chunkStartContinuations = new Map<
+        number,
+        { originR: number; originC: number; remainingRn: number; cn: number }
+      >();
+      if (verticalMerges.length > 0) {
+        for (let i = 0; i < verticalMerges.length; i++) {
+          const vm = verticalMerges[i];
+          if (
+            vm.originR < chunkStartRow &&
+            vm.endR >= chunkStartRow &&
+            vm.originC >= sci &&
+            vm.originC <= eci
+          ) {
+            chunkStartContinuations.set(vm.originC, {
+              originR: vm.originR,
+              originC: vm.originC,
+              remainingRn: vm.endR - chunkStartRow,
+              cn: vm.cn,
+            });
+          }
+        }
+      }
+
       chunkRows.forEach((r) => {
-        const rowHeight = (sheet.rows?.[r]?.height || DEFAULT_ROW_HEIGHT) * scale;
+        const rowHeight = rowHeights[r - sri] * scale;
+        const isChunkStartRow = r === chunkStartRow && chunkStartContinuations.size > 0;
         let cellsHtml = "";
 
         for (let c = sci; c <= eci; c++) {
-          const coordKey = `${r},${c}`;
-          if (absorbedCells.has(coordKey)) continue;
+          const cont = isChunkStartRow ? chunkStartContinuations.get(c) : undefined;
+          let coordKey = "";
+          if (!cont && (hasAbsorbedCells || hasMergeSpans)) {
+            coordKey = `${r},${c}`;
+            if (hasAbsorbedCells && absorbedCells.has(coordKey)) continue;
+          }
 
-          const cell = sheet.rows?.[r]?.cells?.[c];
-          const style = cell && cell.style !== undefined ? styles[cell.style] : null;
-          const cellStyleStr = buildCellStyleString(style, config.showGridlines, r === 0);
+          const cell = cont
+            ? sheet.rows?.[cont.originR]?.cells?.[cont.originC]
+            : sheet.rows?.[r]?.cells?.[c];
+          const styleIndex = cell && cell.style !== undefined ? cell.style : -1;
+          const isHeaderRow = cont ? cont.originR === 0 : r === 0;
+          const styleCacheKey = `${styleIndex}:${isHeaderRow ? 1 : 0}`;
+          let cellStyleStr = styleStrCache.get(styleCacheKey);
+          if (cellStyleStr === undefined) {
+            const style = styleIndex >= 0 ? styles[styleIndex] : null;
+            cellStyleStr = buildCellStyleString(style, config.showGridlines, isHeaderRow);
+            styleStrCache.set(styleCacheKey, cellStyleStr);
+          }
 
           let spanAttrs = "";
-          if (mergeSpans.has(coordKey)) {
+          if (cont) {
+            const effectiveRn = Math.min(cont.remainingRn, chunkEndRow - r);
+            spanAttrs = ` rowspan="${effectiveRn + 1}" colspan="${cont.cn + 1}"`;
+          } else if (hasMergeSpans && mergeSpans.has(coordKey)) {
             const [rn, cn] = mergeSpans.get(coordKey)!;
             const effectiveRn = Math.min(rn, chunkEndRow - r);
             spanAttrs = ` rowspan="${effectiveRn + 1}" colspan="${cn + 1}"`;
@@ -491,7 +556,7 @@ export function generatePrintPages(
             const alt = escapeHtml(cell.image.altText || "Cell image");
             innerHtml = `<img src="${escapeHtml(src)}" alt="${alt}" style="display:block;width:100%;height:100%;max-height:${Math.max(16, rowHeight - 4)}px;object-fit:${fit};" />`;
           } else {
-            const text = getEvaluatedCellText(cell, sheet, evalCache, data, sheetIndex);
+            const text = getEvaluatedCellText(cell, sheet, evalCache, formulaSources, sheetIndex);
             innerHtml = escapeHtml(text);
           }
 
@@ -506,9 +571,11 @@ export function generatePrintPages(
       for (const ov of sheetOverlays) {
         if (ov.from.row < chunkStartRow || ov.from.row > chunkEndRow) continue;
         const pos = getOverlayOffsetPx(
-          sheet,
-          chunkStartRow,
+          rowOffsets,
+          colOffsets,
+          sri,
           sci,
+          chunkStartRow,
           ov.from.row,
           ov.from.col,
           ov.from.rowOffPx,

@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import type { XSpreadsheetCell, XSpreadsheetData } from "../types/spreadsheet";
 import {
+  adaptSheetsToFormulaSources,
   evaluateWorkbookFormula,
   formatFormulaValue,
   type FormulaScalar,
@@ -85,33 +86,44 @@ interface AutofitDataLike {
   ) => { font?: { name?: string; size?: number; bold?: boolean; italic?: boolean } } | null;
 }
 
-interface HorizontalMergeRect {
-  sri: number;
-  eri: number;
-  sci: number;
-  eci: number;
+type HorizontalMergeIndex = Map<number, Array<[number, number]>>;
+
+function createTextMeasurer(): (text: string, font: string) => number {
+  const widthCache = new Map<string, number>();
+  return (text: string, font: string): number => {
+    const key = `${font}\0${text}`;
+    const cached = widthCache.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const width = measureTextWidth(text, font);
+    widthCache.set(key, width);
+    return width;
+  };
 }
 
-function buildHorizontalMergeIndex(data: AutofitDataLike): HorizontalMergeRect[] {
-  const rects: HorizontalMergeRect[] = [];
+function buildHorizontalMergeIndex(data: AutofitDataLike): HorizontalMergeIndex {
+  const mergesByRow: HorizontalMergeIndex = new Map();
   if (Array.isArray(data.merges)) {
     for (const m of data.merges) {
       try {
         const range = XLSX.utils.decode_range(m);
         if (range.s.c !== range.e.c) {
-          rects.push({
-            sri: range.s.r,
-            eri: range.e.r,
-            sci: range.s.c,
-            eci: range.e.c,
-          });
+          for (let r = range.s.r; r <= range.e.r; r++) {
+            let rowMerges = mergesByRow.get(r);
+            if (!rowMerges) {
+              rowMerges = [];
+              mergesByRow.set(r, rowMerges);
+            }
+            rowMerges.push([range.s.c, range.e.c]);
+          }
         }
       } catch {
         // Ignore invalid merge range
       }
     }
   }
-  return rects;
+  return mergesByRow;
 }
 
 function isCellMergedAcrossColumns(
@@ -119,7 +131,7 @@ function isCellMergedAcrossColumns(
   ri: number,
   ci: number,
   cell: XSpreadsheetCell,
-  mergeIndex: readonly HorizontalMergeRect[],
+  mergeIndex: HorizontalMergeIndex,
 ): boolean {
   if (cell.merge && cell.merge[1] > 0) {
     return true;
@@ -134,9 +146,13 @@ function isCellMergedAcrossColumns(
       return true;
     }
   }
-  for (let i = 0; i < mergeIndex.length; i++) {
-    const rect = mergeIndex[i];
-    if (ri >= rect.sri && ri <= rect.eri && ci >= rect.sci && ci <= rect.eci) {
+  const rowMerges = mergeIndex.get(ri);
+  if (!rowMerges) {
+    return false;
+  }
+  for (let i = 0; i < rowMerges.length; i++) {
+    const [sci, eci] = rowMerges[i];
+    if (ci >= sci && ci <= eci) {
       return true;
     }
   }
@@ -149,10 +165,7 @@ function getFormulaSources(
 ): { sources: ReadonlyArray<FormulaSheetSource>; sheetIndex: number } {
   if (options?.sheets && options.sheets.length > 0) {
     return {
-      sources: options.sheets.map((sh) => ({
-        name: sh.name,
-        getCell: (r: number, c: number) => sh.rows?.[r]?.cells?.[c],
-      })),
+      sources: adaptSheetsToFormulaSources(options.sheets),
       sheetIndex: options.sheetIndex ?? 0,
     };
   }
@@ -164,6 +177,7 @@ function getFormulaSources(
           typeof data.rows?.getCell === "function"
             ? data.rows.getCell(r, c)
             : data.rows?.[r]?.cells?.[c],
+        getRowMap: () => data.rows?._,
       },
     ],
     sheetIndex: 0,
@@ -179,6 +193,7 @@ export function getCellDisplayText(
   ci: number,
   options?: AutofitOptions,
   evalCache?: Map<string, FormulaScalar>,
+  formulaContext?: { sources: ReadonlyArray<FormulaSheetSource>; sheetIndex: number },
 ): string {
   const cell =
     typeof data.rows?.getCell === "function"
@@ -188,7 +203,7 @@ export function getCellDisplayText(
 
   const rawText = cell.text !== undefined && cell.text !== null ? String(cell.text) : "";
   if (rawText.startsWith("=")) {
-    const { sources, sheetIndex } = getFormulaSources(data, options);
+    const { sources, sheetIndex } = formulaContext ?? getFormulaSources(data, options);
     const val = evaluateWorkbookFormula(
       rawText,
       sources,
@@ -218,12 +233,21 @@ function getCellFontStyle(
   ri: number,
   ci: number,
   cell: XSpreadsheetCell,
+  fontCache?: Map<number, string>,
 ): string {
+  const styleIdx = cell.style;
+  if (styleIdx !== undefined && fontCache) {
+    const cached = fontCache.get(styleIdx);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+
   const style = (
     typeof data.getCellStyleOrDefault === "function"
       ? data.getCellStyleOrDefault(ri, ci)
-      : data.styles && cell.style !== undefined
-        ? data.styles[cell.style]
+      : data.styles && styleIdx !== undefined
+        ? data.styles[styleIdx]
         : null
   ) as { font?: { name?: string; size?: number; bold?: boolean; italic?: boolean } } | null;
 
@@ -233,7 +257,12 @@ function getCellFontStyle(
   const fontSizePx = getFontSizePx(fontSizePt);
   const isBold = Boolean(fontObj.bold);
   const isItalic = Boolean(fontObj.italic);
-  return `${isItalic ? "italic " : ""}${isBold ? "bold " : ""}${fontSizePx}px ${fontName}, sans-serif`;
+  const fontStr = `${isItalic ? "italic " : ""}${isBold ? "bold " : ""}${fontSizePx}px ${fontName}, sans-serif`;
+
+  if (styleIdx !== undefined && fontCache) {
+    fontCache.set(styleIdx, fontStr);
+  }
+  return fontStr;
 }
 
 /**
@@ -255,10 +284,13 @@ export function calculateAutofitColumnWidth(
   let hasImage = false;
   const mergeIndex = buildHorizontalMergeIndex(data);
   const evalCache = new Map<string, FormulaScalar>();
+  const fontCache = new Map<number, string>();
+  const measureLine = createTextMeasurer();
+  const formulaContext = getFormulaSources(data, options);
 
   const colTitle = XLSX.utils.encode_col(colIndex);
   const headerFont = '500 12px "Source Sans Pro", Arial, sans-serif';
-  const headerTextWidth = measureTextWidth(colTitle, headerFont) + 30;
+  const headerTextWidth = measureLine(colTitle, headerFont) + 30;
 
   const rowsObj = data.rows?._ || data.rows;
   if (rowsObj && typeof rowsObj === "object") {
@@ -287,14 +319,21 @@ export function calculateAutofitColumnWidth(
         continue;
       }
 
-      const displayText = getCellDisplayText(data, ri, colIndex, options, evalCache);
+      const displayText = getCellDisplayText(
+        data,
+        ri,
+        colIndex,
+        options,
+        evalCache,
+        formulaContext,
+      );
       if (!displayText) continue;
 
       hasContent = true;
-      const fontStyle = getCellFontStyle(data, ri, colIndex, cell);
+      const fontStyle = getCellFontStyle(data, ri, colIndex, cell, fontCache);
       const lines = displayText.split("\n");
       for (const line of lines) {
-        const lineWidth = measureTextWidth(line, fontStyle);
+        const lineWidth = measureLine(line, fontStyle);
         if (lineWidth > maxTextWidth) {
           maxTextWidth = lineWidth;
         }
@@ -347,6 +386,8 @@ export function calculateAutofitAllColumns(
   const hasImageCols = new Set<number>();
   const mergeIndex = buildHorizontalMergeIndex(data);
   const evalCache = new Map<string, FormulaScalar>();
+  const fontCache = new Map<number, string>();
+  const measureLine = createTextMeasurer();
   const { sources, sheetIndex } = getFormulaSources(data, options);
 
   const rowsObj = data.rows?._ || data.rows;
@@ -386,11 +427,11 @@ export function calculateAutofitAllColumns(
         if (!displayText) continue;
         hasContentCols.add(ci);
 
-        const fontStyle = getCellFontStyle(data, ri, ci, cell);
+        const fontStyle = getCellFontStyle(data, ri, ci, cell, fontCache);
         let colMax = maxTextByCol.get(ci) ?? 0;
         const lines = displayText.split("\n");
         for (let i = 0; i < lines.length; i++) {
-          const w = measureTextWidth(lines[i], fontStyle);
+          const w = measureLine(lines[i], fontStyle);
           if (w > colMax) colMax = w;
         }
         maxTextByCol.set(ci, colMax);
@@ -410,7 +451,7 @@ export function calculateAutofitAllColumns(
   const headerFont = '500 12px "Source Sans Pro", Arial, sans-serif';
   for (let c = 0; c < totalCols; c++) {
     const colTitle = XLSX.utils.encode_col(c);
-    const headerTextWidth = Math.ceil(measureTextWidth(colTitle, headerFont) + 30);
+    const headerTextWidth = Math.ceil(measureLine(colTitle, headerFont) + 30);
 
     if (!hasContentCols.has(c)) {
       result.set(c, Math.max(minWidth, headerTextWidth));
