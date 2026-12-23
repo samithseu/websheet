@@ -452,6 +452,23 @@
       inset 0 1px 2px rgba(0, 0, 0, 0.35);
   }
 
+  @media (prefers-color-scheme: dark) {
+    :where(:root:not([data-theme="light"])) .ui-pill-control,
+    :where(:root:not([data-theme="light"])) .ui-pill-bar .ui-btn-secondary {
+      box-shadow:
+        0 0 0 1px rgba(0, 0, 0, 0.4),
+        inset 0 1px 0 rgba(255, 255, 255, 0.1),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+
+    :where(:root:not([data-theme="light"])) .ui-pill-control:active,
+    :where(:root:not([data-theme="light"])) .ui-pill-bar .ui-btn-secondary:active {
+      box-shadow:
+        0 0 0 1px rgba(0, 0, 0, 0.45),
+        inset 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+  }
+
   /* Ghost Icon Buttons, Segmented Controls & Switches */
   .ui-btn-icon {
     display: inline-flex;
@@ -709,16 +726,37 @@
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
-    background: var(--paper);
     padding: 0.75rem;
     color: inherit;
     text-decoration: none;
-    transition: background-color var(--transition-duration-fast) var(--ease-default);
   }
 
-  .ui-card-link:hover,
-  .ui-card-link:active {
-    background: var(--surface);
+  .ui-card-link,
+  .ui-card-action {
+    cursor: pointer;
+    position: relative;
+    background: var(--paper);
+    transition:
+      background-color var(--transition-duration-fast) var(--ease-default),
+      box-shadow var(--transition-duration-fast) var(--ease-default),
+      border-color var(--transition-duration-fast) var(--ease-default);
+  }
+
+  @media (hover: hover) {
+    .ui-card-link:hover,
+    .ui-card-action:hover {
+      background: color-mix(in oklab, var(--accent) 6%, var(--paper));
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 32%, var(--edge));
+      z-index: 1;
+    }
+  }
+
+  .ui-card-link:active,
+  .ui-card-action:active {
+    background: color-mix(in oklab, var(--accent) 10%, var(--paper));
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--accent) 42%, var(--edge)),
+      inset 0 1px 2px rgba(0, 0, 0, 0.06);
   }
 
   .ui-icon-tile {

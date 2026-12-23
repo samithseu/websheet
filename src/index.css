@@ -75,6 +75,20 @@ dialog .overflow-y-auto {
   scrollbar-width: thin;
   scrollbar-color: var(--edge) transparent;
   background-color: var(--paper) !important;
+  opacity: 1 !important;
+}
+
+.x-spreadsheet-scrollbar.horizontal {
+  box-shadow: inset 0 1px 0 var(--line) !important;
+}
+
+.x-spreadsheet-scrollbar.vertical {
+  box-shadow: inset 1px 0 0 var(--line) !important;
+}
+
+.x-spreadsheet-scrollbar.horizontal > div,
+.x-spreadsheet-scrollbar.vertical > div {
+  background: transparent !important;
 }
 
 ::-webkit-scrollbar {
@@ -96,6 +110,10 @@ dialog .overflow-y-auto {
 }
 
 /* Opaque cell editor overlay to prevent canvas text show-through */
+.x-spreadsheet-editor .x-spreadsheet-editor-area {
+  border-color: var(--ws-grid-accent) !important;
+}
+
 .x-spreadsheet-editor .x-spreadsheet-editor-area,
 .x-spreadsheet-editor .x-spreadsheet-editor-area textarea {
   background-color: var(--paper) !important;
@@ -104,12 +122,31 @@ dialog .overflow-y-auto {
   font-size: 13px !important;
 }
 
+.x-spreadsheet-resizer.horizontal .x-spreadsheet-resizer-line {
+  border-bottom-color: var(--ws-grid-accent) !important;
+}
+
+.x-spreadsheet-resizer.vertical .x-spreadsheet-resizer-line {
+  border-right-color: var(--ws-grid-accent) !important;
+}
+
 /* x-data-spreadsheet chrome — token-driven Light & Dark theme */
 .x-spreadsheet {
+  --ws-grid-accent: var(--accent);
   font-family: inherit !important;
   background-color: var(--paper) !important;
   color: var(--ink) !important;
   border-top: 1px solid var(--line);
+}
+
+:where(:root[data-theme="dark"]) .x-spreadsheet {
+  --ws-grid-accent: var(--accent-text);
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"])) .x-spreadsheet {
+    --ws-grid-accent: var(--accent-text);
+  }
 }
 
 .x-spreadsheet-sheet {
@@ -198,6 +235,99 @@ dialog .overflow-y-auto {
   border-bottom-color: var(--line) !important;
 }
 
+/* Color palette, border palette & sort-filter chrome in Dark & OS-Dark */
+:where(:root[data-theme="dark"]) .x-spreadsheet-color-palette,
+:where(:root[data-theme="dark"]) .x-spreadsheet-border-palette,
+:where(:root[data-theme="dark"]) .x-spreadsheet-sort-filter {
+  background-color: var(--paper) !important;
+  color: var(--ink) !important;
+}
+
+:where(:root[data-theme="dark"]) .x-spreadsheet-color-palette table,
+:where(:root[data-theme="dark"]) .x-spreadsheet-border-palette table {
+  background: var(--paper) !important;
+}
+
+:where(:root[data-theme="dark"]) .x-spreadsheet-color-palette table td:hover {
+  border-color: var(--edge) !important;
+}
+
+:where(:root[data-theme="dark"]) .x-spreadsheet-border-palette .x-spreadsheet-border-palette-left {
+  border-right-color: var(--line) !important;
+}
+
+:where(:root[data-theme="dark"])
+  .x-spreadsheet-border-palette
+  .x-spreadsheet-border-palette-left
+  .x-spreadsheet-border-palette-cell:hover {
+  background-color: var(--fill) !important;
+}
+
+:where(:root[data-theme="dark"]) .x-spreadsheet-sort-filter {
+  border: 1px solid var(--edge) !important;
+}
+
+:where(:root[data-theme="dark"]) .x-spreadsheet-sort-filter .x-spreadsheet-filter {
+  border-color: var(--line) !important;
+}
+
+:where(:root[data-theme="dark"])
+  .x-spreadsheet-sort-filter
+  .x-spreadsheet-filter
+  .x-spreadsheet-header {
+  background: var(--fill) !important;
+  border-bottom-color: var(--line) !important;
+  color: var(--ink) !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-color-palette,
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-border-palette,
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-sort-filter {
+    background-color: var(--paper) !important;
+    color: var(--ink) !important;
+  }
+
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-color-palette table,
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-border-palette table {
+    background: var(--paper) !important;
+  }
+
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-color-palette table td:hover {
+    border-color: var(--edge) !important;
+  }
+
+  :where(:root:not([data-theme="light"]))
+    .x-spreadsheet-border-palette
+    .x-spreadsheet-border-palette-left {
+    border-right-color: var(--line) !important;
+  }
+
+  :where(:root:not([data-theme="light"]))
+    .x-spreadsheet-border-palette
+    .x-spreadsheet-border-palette-left
+    .x-spreadsheet-border-palette-cell:hover {
+    background-color: var(--fill) !important;
+  }
+
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-sort-filter {
+    border: 1px solid var(--edge) !important;
+  }
+
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-sort-filter .x-spreadsheet-filter {
+    border-color: var(--line) !important;
+  }
+
+  :where(:root:not([data-theme="light"]))
+    .x-spreadsheet-sort-filter
+    .x-spreadsheet-filter
+    .x-spreadsheet-header {
+    background: var(--fill) !important;
+    border-bottom-color: var(--line) !important;
+    color: var(--ink) !important;
+  }
+}
+
 .x-spreadsheet-bottombar {
   background-color: var(--paper) !important;
   border-top: 1px solid var(--line) !important;
@@ -210,6 +340,7 @@ dialog .overflow-y-auto {
   line-height: 34px !important;
   height: 34px !important;
   border-radius: 6px 6px 0 0 !important;
+  border-right-color: var(--line) !important;
   font-weight: 500 !important;
   color: var(--muted) !important;
   transition: all 0.15s ease !important;
@@ -229,20 +360,17 @@ dialog .overflow-y-auto {
 
 /* Theme-aware selection & autofill handle overrides (must remain unlayered to beat xspreadsheet.css) */
 .x-spreadsheet-selector {
-  --ws-grid-accent: var(--accent);
   --ws-grid-selection-bg: rgba(0, 110, 232, 0.1);
   --ws-grid-autofill-bg: rgba(0, 110, 232, 0.08);
 }
 
 :where(:root[data-theme="dark"]) .x-spreadsheet-selector {
-  --ws-grid-accent: var(--accent-text);
   --ws-grid-selection-bg: rgba(96, 165, 250, 0.16);
   --ws-grid-autofill-bg: rgba(96, 165, 250, 0.14);
 }
 
 @media (prefers-color-scheme: dark) {
   :where(:root:not([data-theme="light"])) .x-spreadsheet-selector {
-    --ws-grid-accent: var(--accent-text);
     --ws-grid-selection-bg: rgba(96, 165, 250, 0.16);
     --ws-grid-autofill-bg: rgba(96, 165, 250, 0.14);
   }
@@ -328,6 +456,12 @@ dialog[open] {
   overflow: hidden;
   pointer-events: none;
   z-index: 8;
+}
+
+.ws-overlay-clip {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 /* Accessibility: skip links */
