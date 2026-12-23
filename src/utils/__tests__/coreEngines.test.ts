@@ -1,28 +1,80 @@
 import "fake-indexeddb/auto";
-import { describe, it, expect, beforeEach } from "vite-plus/test";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vite-plus/test";
 import {
+  ACTIVE_SESSION_KEY,
   clearSessionSnapshot,
+  DB_NAME,
+  DB_VERSION,
   initSessionDb,
   loadSessionSnapshot,
+  MEDIA_STORE_NAME,
   popClosedSheet,
   pushClosedSheet,
   resolveUniqueSheetName,
   saveSessionSnapshot,
+  STORE_NAME,
 } from "../sessionStorage";
 import { replaceAllOccurrences, replaceSingleOccurrence, searchWorkbook } from "../findReplace";
-import { calculateAutofitAllColumns } from "../columnAutofit";
+import { calculateAutofitAllColumns, calculateAutofitColumnWidth } from "../columnAutofit";
 import { generatePrintPages } from "../printRenderer";
-import { createEmptyWorkbookAssets } from "../../types/workbookAssets";
+import { createEmptyWorkbookAssets, type MediaAsset } from "../../types/workbookAssets";
 import type {
   ClosedSheetSnapshot,
   PersistedSessionSnapshot,
   XSpreadsheetData,
 } from "../../types/spreadsheet";
 
+function makeMediaAsset(id: string, bytes: number[]): MediaAsset {
+  return {
+    id,
+    mimeType: "image/png",
+    ext: "png",
+    bytes: new Uint8Array(bytes),
+    width: 10,
+    height: 10,
+    altText: `alt-${id}`,
+    filename: `${id}.png`,
+  };
+}
+
+function readStoreRecord<T>(dbName: string, version: number, storeName: string, key: IDBValidKey) {
+  return new Promise<T | undefined>((resolve, reject) => {
+    const req = indexedDB.open(dbName, version);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(storeName, "readonly");
+      const getReq = tx.objectStore(storeName).get(key);
+      getReq.onsuccess = () => resolve(getReq.result as T | undefined);
+      getReq.onerror = () => reject(getReq.error);
+      tx.oncomplete = () => db.close();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function readStoreKeys(dbName: string, version: number, storeName: string) {
+  return new Promise<IDBValidKey[]>((resolve, reject) => {
+    const req = indexedDB.open(dbName, version);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction(storeName, "readonly");
+      const keysReq = tx.objectStore(storeName).getAllKeys();
+      keysReq.onsuccess = () => resolve(keysReq.result);
+      keysReq.onerror = () => reject(keysReq.error);
+      tx.oncomplete = () => db.close();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
 describe("sessionStorage", () => {
   beforeEach(async () => {
     await initSessionDb();
     await clearSessionSnapshot();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("saves, loads, and clears IndexedDB session snapshots", async () => {
@@ -45,6 +97,202 @@ describe("sessionStorage", () => {
 
     await clearSessionSnapshot();
     expect(await loadSessionSnapshot()).toBeNull();
+  });
+
+  it("round-trips media bytes via the v2 split media object store", async () => {
+    const m1 = makeMediaAsset("img_1", [137, 80, 78, 71]);
+    const snap: PersistedSessionSnapshot = {
+      schemaVersion: 1,
+      filename: "WithMedia.xlsx",
+      sheets: [{ name: "Sheet1", rows: {} }],
+      assets: {
+        media: { img_1: m1 },
+        overlaysBySheet: {},
+      },
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: Date.now(),
+      hadUnsavedChanges: false,
+    };
+
+    expect((await saveSessionSnapshot(snap)).ok).toBe(true);
+
+    // Session store should hold slim metadata without inline media bytes
+    const rawSession = await readStoreRecord<PersistedSessionSnapshot & { mediaIds?: string[] }>(
+      DB_NAME,
+      DB_VERSION,
+      STORE_NAME,
+      ACTIVE_SESSION_KEY,
+    );
+    expect(rawSession?.assets.media).toEqual({});
+    expect(rawSession?.mediaIds).toEqual(["img_1"]);
+
+    // Media store should hold raw bytes directly
+    const rawMedia = await readStoreRecord<MediaAsset>(
+      DB_NAME,
+      DB_VERSION,
+      MEDIA_STORE_NAME,
+      "img_1",
+    );
+    expect(Array.from(rawMedia?.bytes ?? [])).toEqual([137, 80, 78, 71]);
+
+    // loadSessionSnapshot hydrates bytes back onto assets.media
+    const loaded = await loadSessionSnapshot();
+    expect(Array.from(loaded?.assets.media.img_1.bytes ?? [])).toEqual([137, 80, 78, 71]);
+  });
+
+  it("skips unchanged media puts on subsequent saves", async () => {
+    const m1 = makeMediaAsset("img_same", [1, 2, 3, 4]);
+    const baseSnap: PersistedSessionSnapshot = {
+      schemaVersion: 1,
+      filename: "V1.xlsx",
+      sheets: [{ name: "Sheet1", rows: {} }],
+      assets: { media: { img_same: m1 }, overlaysBySheet: {} },
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: 1,
+      hadUnsavedChanges: true,
+    };
+
+    expect((await saveSessionSnapshot(baseSnap)).ok).toBe(true);
+
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put");
+    const nextSnap: PersistedSessionSnapshot = {
+      ...baseSnap,
+      filename: "V2.xlsx",
+      savedAt: 2,
+    };
+    expect((await saveSessionSnapshot(nextSnap)).ok).toBe(true);
+
+    const putKeys = putSpy.mock.calls.map((args) => args[1]);
+    expect(putKeys).toContain(ACTIVE_SESSION_KEY);
+    expect(putKeys).not.toContain("img_same");
+  });
+
+  it("deletes orphaned and pruned media entries from the media store", async () => {
+    const m1 = makeMediaAsset("img_keep", [10, 20]);
+    const m2 = makeMediaAsset("img_drop", [30, 40]);
+
+    await saveSessionSnapshot({
+      schemaVersion: 1,
+      filename: "TwoMedia.xlsx",
+      sheets: [{ name: "Sheet1", rows: {} }],
+      assets: { media: { img_keep: m1, img_drop: m2 }, overlaysBySheet: {} },
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: 1,
+      hadUnsavedChanges: true,
+    });
+    expect(await readStoreKeys(DB_NAME, DB_VERSION, MEDIA_STORE_NAME)).toEqual([
+      "img_drop",
+      "img_keep",
+    ]);
+
+    await saveSessionSnapshot({
+      schemaVersion: 1,
+      filename: "OneMedia.xlsx",
+      sheets: [{ name: "Sheet1", rows: {} }],
+      assets: { media: { img_keep: m1 }, overlaysBySheet: {} },
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: 2,
+      hadUnsavedChanges: true,
+    });
+
+    const keysAfter = await readStoreKeys(DB_NAME, DB_VERSION, MEDIA_STORE_NAME);
+    expect(keysAfter).toEqual(["img_keep"]);
+  });
+
+  it("cancels queued saves and empties both sessions and media stores on clearSessionSnapshot", async () => {
+    const snap1: PersistedSessionSnapshot = {
+      schemaVersion: 1,
+      filename: "First.xlsx",
+      sheets: [{ name: "Sheet1", rows: {} }],
+      assets: { media: { m1: makeMediaAsset("m1", [1, 2]) }, overlaysBySheet: {} },
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: 1,
+      hadUnsavedChanges: true,
+    };
+    const snap2: PersistedSessionSnapshot = {
+      schemaVersion: 1,
+      filename: "Queued.xlsx",
+      sheets: [{ name: "Sheet1", rows: {} }],
+      assets: { media: { m2: makeMediaAsset("m2", [3, 4]) }, overlaysBySheet: {} },
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: 2,
+      hadUnsavedChanges: true,
+    };
+
+    const p1 = saveSessionSnapshot(snap1);
+    const p2 = saveSessionSnapshot(snap2);
+    const pClear = clearSessionSnapshot();
+
+    await Promise.all([p1, p2, pClear]);
+
+    expect(await loadSessionSnapshot()).toBeNull();
+    expect(await readStoreKeys(DB_NAME, DB_VERSION, STORE_NAME)).toEqual([]);
+    expect(await readStoreKeys(DB_NAME, DB_VERSION, MEDIA_STORE_NAME)).toEqual([]);
+  });
+
+  it("upgrades and loads legacy v1 inline-media snapshots after db.onversionchange reset", async () => {
+    // Opening a higher-version connection triggers onversionchange on cachedDb and resets module state.
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, DB_VERSION + 1);
+      req.onsuccess = () => {
+        req.result.close();
+        resolve();
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    // Recreate a genuine v1 database containing only the "sessions" store
+    await new Promise<void>((resolve, reject) => {
+      const del = indexedDB.deleteDatabase(DB_NAME);
+      del.onsuccess = () => resolve();
+      del.onerror = () => reject(del.error);
+    });
+
+    const legacyAsset = makeMediaAsset("legacy_img", [9, 8, 7]);
+    const legacySnapshot: PersistedSessionSnapshot = {
+      schemaVersion: 1,
+      filename: "Legacy.xlsx",
+      sheets: [{ name: "OldSheet", rows: { 0: { cells: { 0: { text: "v1-data" } } } } }],
+      assets: { media: { legacy_img: legacyAsset }, overlaysBySheet: {} },
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: 123,
+      hadUnsavedChanges: true,
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore(STORE_NAME);
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.objectStore(STORE_NAME).put(legacySnapshot, ACTIVE_SESSION_KEY);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    await initSessionDb();
+    const loaded = await loadSessionSnapshot();
+    expect(loaded?.filename).toBe("Legacy.xlsx");
+    expect(loaded?.sheets[0].rows[0].cells[0].text).toBe("v1-data");
+    expect(Array.from(loaded?.assets.media.legacy_img.bytes ?? [])).toEqual([9, 8, 7]);
+
+    // Subsequent save migrates media into the new v2 "media" object store
+    expect((await saveSessionSnapshot(loaded!)).ok).toBe(true);
+    expect(await readStoreKeys(DB_NAME, DB_VERSION, MEDIA_STORE_NAME)).toEqual(["legacy_img"]);
   });
 
   it("manages closed-sheet undo stack and resolves name collisions deterministically", () => {
@@ -179,5 +427,106 @@ describe("columnAutofit & printRenderer", () => {
     expect(pages.length).toBeGreaterThanOrEqual(1);
     expect(pages[0].html).toContain(">50<");
     expect(pages[0].html).toContain('src="blob:test-logo"');
+  });
+
+  it("ignores horizontally merged cells via row-indexed merge index in columnAutofit", () => {
+    const sheet: XSpreadsheetData[number] = {
+      name: "Merged",
+      cols: { len: 3 },
+      merges: ["A1:B1", "A3:B4"],
+      rows: {
+        0: {
+          cells: {
+            0: { text: "EXCEEDINGLY LONG MERGED BANNER HEADER THAT MUST NOT WIDEN COLUMN A" },
+          },
+        },
+        1: {
+          cells: {
+            0: { text: "Hi" },
+            1: { text: "Ok" },
+          },
+        },
+        2: {
+          cells: {
+            0: { text: "ANOTHER VERY LONG 2D MERGED REGION SPANNING ROWS 3-4 AND COLS A-B" },
+          },
+        },
+        3: {
+          cells: {
+            1: { text: "LONG ABSORBED CELL TEXT THAT SHOULD ALSO BE IGNORED BY ROW INDEX" },
+          },
+        },
+      },
+    };
+
+    const allWidths = calculateAutofitAllColumns(sheet);
+    const col0Width = calculateAutofitColumnWidth(sheet, 0);
+    expect(allWidths.get(0)).toBeLessThan(120);
+    expect(allWidths.get(1)).toBeLessThan(120);
+    expect(col0Width).toBe(allWidths.get(0));
+  });
+
+  it("caches repeated text width measurements within a columnAutofit pass", () => {
+    let measureCalls = 0;
+    const mockCtx = {
+      font: "",
+      measureText: (text: string) => {
+        measureCalls++;
+        return { width: text.length * 8 } as TextMetrics;
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((contextId: string) =>
+      contextId === "2d" ? mockCtx : null) as typeof HTMLCanvasElement.prototype.getContext);
+
+    const rows: XSpreadsheetData[number]["rows"] = {};
+    for (let r = 0; r < 100; r++) {
+      rows[r] = { cells: { 0: { text: "Repeated Status Label" } } };
+    }
+    const sheet: XSpreadsheetData[number] = { name: "Cache", cols: { len: 1 }, rows };
+
+    const widths = calculateAutofitAllColumns(sheet);
+    expect(widths.get(0)).toBeGreaterThan(100);
+    // Only 1 measurement for the repeated cell text + 1 for column header "A"
+    expect(measureCalls).toBe(2);
+  });
+
+  it("paginates 2D (rowspan x colspan) vertical merges across 3+ print pages with continuations", () => {
+    const rows: XSpreadsheetData[number]["rows"] = {};
+    for (let r = 0; r < 90; r++) {
+      rows[r] = {
+        height: 30,
+        cells: {
+          0: { text: r === 20 ? "SPAN-2D" : `R${r}C0` },
+          1: { text: `R${r}C1` },
+          2: { text: `R${r}C2` },
+        },
+      };
+    }
+    // 2D merge from row 20 to row 75 (56 rows tall), cols 0..1 (2 cols wide)
+    rows[20].cells[0].merge = [55, 1];
+
+    const sheets: XSpreadsheetData = [{ name: "TallSheet", rows }];
+    const pages = generatePrintPages(sheets, 0, null, {
+      paperSizeId: "letter",
+      orientation: "portrait",
+      marginId: "normal",
+      scope: "active-sheet",
+      scaleMode: "normal",
+      showGridlines: true,
+    });
+
+    // Letter portrait (1056px) - normal margins (2*72=144px) = 912px printable height
+    // At 30px/row => 30 rows per page: [0..29], [30..59], [60..89]
+    expect(pages.length).toBeGreaterThanOrEqual(3);
+
+    // Page 1: origin row 20 clamped to end of page 1 (rows 20..29 => rowspan=10, colspan=2)
+    expect(pages[0].html).toContain('rowspan="10" colspan="2">SPAN-2D<');
+
+    // Page 2: continuation covering entire page 2 (rows 30..59 => rowspan=30, colspan=2)
+    expect(pages[1].html).toContain('rowspan="30" colspan="2">SPAN-2D<');
+
+    // Page 3: continuation covering rows 60..75 (rowspan=16, colspan=2)
+    expect(pages[2].html).toContain('rowspan="16" colspan="2">SPAN-2D<');
   });
 });

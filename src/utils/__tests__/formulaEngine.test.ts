@@ -1,12 +1,20 @@
-import { describe, it, expect, beforeEach } from "vite-plus/test";
+import { describe, it, expect, beforeEach, vi } from "vite-plus/test";
 import {
   clearFormulaAstCache,
   evaluateSheetCell,
   evaluateWorkbookFormula,
   formatFormulaValue,
+  installXSpreadsheetFormulaHook,
   SUPPORTED_FORMULA_NAMES,
+  type FormulaScalar,
+  type FormulaSheetSource,
 } from "../formulaEngine";
-import type { XSpreadsheetData } from "../../types/spreadsheet";
+import type {
+  WebSheetXSpreadsheetHooks,
+  XSpreadsheetCell,
+  XSpreadsheetData,
+  XSpreadsheetDataProxy,
+} from "../../types/spreadsheet";
 
 function makeWorkbook(): XSpreadsheetData {
   return [
@@ -173,5 +181,267 @@ describe("formulaEngine", () => {
     const elapsed = performance.now() - start;
     expect(evaluateSheetCell(wb, 0, 9999, 1, cache)).toBe(20001);
     expect(elapsed).toBeLessThan(2000);
+  });
+
+  it("evaluates sparse SUM(A1:A50000) quickly (< 50ms) with exact sum", () => {
+    const wb: XSpreadsheetData = [
+      {
+        name: "Sparse",
+        rows: {
+          0: { cells: { 0: { text: "10" } } },
+          12344: { cells: { 0: { text: "25" } } },
+          49999: { cells: { 0: { text: "65" } } },
+        },
+      },
+    ];
+    const start = performance.now();
+    const result = evaluateWorkbookFormula("=SUM(A1:A50000)", wb, 0);
+    const elapsed = performance.now() - start;
+    expect(result).toBe(100);
+    expect(elapsed).toBeLessThan(50);
+  });
+
+  it('handles blank-matching COUNTIF and SUMIF with "" and "<>10" criteria', () => {
+    const wb: XSpreadsheetData = [
+      {
+        name: "Blanks",
+        rows: {
+          0: { cells: { 0: { text: "10" }, 1: { text: "100" } } },
+          1: { cells: { 0: { text: "20" }, 1: { text: "200" } } },
+          2: { cells: { 0: { text: "" }, 1: { text: "15" } } },
+          3: { cells: { 1: { text: "50" } } }, // A4 unpopulated
+          4: { cells: { 0: { text: "10" }, 1: { text: "100" } } },
+        },
+      },
+    ];
+    // Rows 0..9 in A1:A10 -> A1=10, A2=20, A3="", A4=blank, A5=10, A6..A10=blank (7 blanks total)
+    expect(evaluateWorkbookFormula('=COUNTIF(A1:A10, "")', wb, 0)).toBe(7);
+    expect(evaluateWorkbookFormula('=COUNTIF(A1:A10, "<>10")', wb, 0)).toBe(8);
+    expect(evaluateWorkbookFormula('=SUMIF(A1:A10, "", B1:B10)', wb, 0)).toBe(65);
+    expect(evaluateWorkbookFormula('=SUMIF(A1:A10, "<>10", B1:B10)', wb, 0)).toBe(265);
+  });
+
+  it("evaluates INDEX(A1:Z10000, 5000, 10) in O(1) without scanning the full matrix", () => {
+    let getCellCalls = 0;
+    const source: FormulaSheetSource = {
+      name: "Huge",
+      getCell: (row: number, col: number): XSpreadsheetCell | undefined => {
+        getCellCalls++;
+        if (row === 4999 && col === 9) {
+          return { text: "target-value" };
+        }
+        return undefined;
+      },
+    };
+    const result = evaluateWorkbookFormula("=INDEX(A1:Z10000, 5000, 10)", [source], 0);
+    expect(result).toBe("target-value");
+    expect(getCellCalls).toBe(1);
+  });
+
+  it("evaluates VLOOKUP, HLOOKUP, MATCH, XLOOKUP, AND, OR including error propagation", () => {
+    const wb: XSpreadsheetData = [
+      {
+        name: "Lookup",
+        rows: {
+          0: {
+            cells: {
+              0: { text: "10" },
+              1: { text: "Alpha" },
+              2: { text: "100" },
+              3: { text: "200" },
+              4: { text: "300" },
+            },
+          },
+          1: {
+            cells: {
+              0: { text: "20" },
+              1: { text: "Beta" },
+              2: { text: "X" },
+              3: { text: "Y" },
+              4: { text: "Z" },
+            },
+          },
+          2: {
+            cells: {
+              0: { text: "30" },
+              1: { text: "Gamma" },
+              2: { text: "1" },
+              3: { text: "0" },
+              4: { text: "=1/0" },
+            },
+          },
+        },
+      },
+    ];
+
+    // VLOOKUP
+    expect(evaluateWorkbookFormula("=VLOOKUP(20, A1:B3, 2, FALSE)", wb, 0)).toBe("Beta");
+    expect(evaluateWorkbookFormula("=VLOOKUP(25, A1:B3, 2, TRUE)", wb, 0)).toBe("Beta");
+    expect(
+      formatFormulaValue(evaluateWorkbookFormula("=VLOOKUP(99, A1:B3, 2, FALSE)", wb, 0)),
+    ).toBe("#N/A");
+    expect(
+      formatFormulaValue(evaluateWorkbookFormula("=VLOOKUP(10, A1:B3, 5, FALSE)", wb, 0)),
+    ).toBe("#REF!");
+
+    // HLOOKUP
+    expect(evaluateWorkbookFormula("=HLOOKUP(200, C1:E2, 2, FALSE)", wb, 0)).toBe("Y");
+    expect(evaluateWorkbookFormula("=HLOOKUP(250, C1:E2, 2, TRUE)", wb, 0)).toBe("Y");
+    expect(
+      formatFormulaValue(evaluateWorkbookFormula("=HLOOKUP(999, C1:E2, 2, FALSE)", wb, 0)),
+    ).toBe("#N/A");
+    expect(
+      formatFormulaValue(evaluateWorkbookFormula("=HLOOKUP(100, C1:E2, 4, FALSE)", wb, 0)),
+    ).toBe("#REF!");
+
+    // MATCH
+    expect(evaluateWorkbookFormula('=MATCH("Gamma", B1:B3, 0)', wb, 0)).toBe(3);
+    expect(evaluateWorkbookFormula("=MATCH(25, A1:A3, 1)", wb, 0)).toBe(2);
+    expect(evaluateWorkbookFormula("=MATCH(150, C1:E1, 1)", wb, 0)).toBe(1);
+    expect(formatFormulaValue(evaluateWorkbookFormula('=MATCH("Delta", B1:B3, 0)', wb, 0))).toBe(
+      "#N/A",
+    );
+
+    // XLOOKUP
+    expect(evaluateWorkbookFormula('=XLOOKUP("Beta", B1:B3, A1:A3, -1)', wb, 0)).toBe(20);
+    expect(evaluateWorkbookFormula('=XLOOKUP("Missing", B1:B3, A1:A3, "Fallback")', wb, 0)).toBe(
+      "Fallback",
+    );
+    expect(
+      formatFormulaValue(evaluateWorkbookFormula('=XLOOKUP("Missing", B1:B3, A1:A3)', wb, 0)),
+    ).toBe("#N/A");
+
+    // AND / OR + Excel error propagation
+    expect(evaluateWorkbookFormula("=AND(TRUE, TRUE)", wb, 0)).toBe(true);
+    expect(evaluateWorkbookFormula("=AND(TRUE, FALSE)", wb, 0)).toBe(false);
+    expect(evaluateWorkbookFormula("=OR(FALSE, TRUE)", wb, 0)).toBe(true);
+    expect(evaluateWorkbookFormula("=OR(FALSE, FALSE)", wb, 0)).toBe(false);
+    expect(formatFormulaValue(evaluateWorkbookFormula("=AND(TRUE, 1/0)", wb, 0))).toBe("#DIV/0!");
+    expect(formatFormulaValue(evaluateWorkbookFormula("=AND(FALSE, 1/0)", wb, 0))).toBe("#DIV/0!");
+    expect(formatFormulaValue(evaluateWorkbookFormula("=OR(FALSE, 1/0)", wb, 0))).toBe("#DIV/0!");
+    expect(formatFormulaValue(evaluateWorkbookFormula("=OR(TRUE, 1/0)", wb, 0))).toBe("#DIV/0!");
+    expect(formatFormulaValue(evaluateWorkbookFormula("=AND(C3:E3)", wb, 0))).toBe("#DIV/0!");
+    expect(formatFormulaValue(evaluateWorkbookFormula("=OR(C3:E3)", wb, 0))).toBe("#DIV/0!");
+  });
+
+  it("computes MIN and MAX over 70,000 numbers without stack overflow", () => {
+    const rows: XSpreadsheetData[number]["rows"] = {};
+    for (let r = 0; r < 70000; r++) {
+      const value = r === 12345 ? -999 : r === 54321 ? 999999 : r;
+      rows[r] = { cells: { 0: { text: String(value) } } };
+    }
+    const wb: XSpreadsheetData = [{ name: "LargeMinMax", rows }];
+    expect(evaluateWorkbookFormula("=MIN(A1:A70000)", wb, 0)).toBe(-999);
+    expect(evaluateWorkbookFormula("=MAX(A1:A70000)", wb, 0)).toBe(999999);
+  });
+
+  it("caches by dataVersion and propagates TODAY/NOW volatility without poisoning pure siblings", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+
+    const win = window as unknown as { __websheetXSpreadsheet?: WebSheetXSpreadsheetHooks };
+    const originalHooks = win.__websheetXSpreadsheet;
+
+    const mockHooks: WebSheetXSpreadsheetHooks = {
+      formulas: [],
+      formulaMap: {},
+      evaluator: null,
+      cellImageRenderer: null,
+      canvasTheme: null,
+      dataVersion: 0,
+      bumpDataVersion: () => {
+        mockHooks.dataVersion += 1;
+      },
+      setEvaluator: (fn) => {
+        mockHooks.evaluator = fn;
+      },
+      setCellImageRenderer: (fn) => {
+        mockHooks.cellImageRenderer = fn;
+      },
+      setCanvasTheme: (palette) => {
+        mockHooks.canvasTheme = palette;
+      },
+    };
+    win.__websheetXSpreadsheet = mockHooks;
+
+    const backingRows: Record<number, { cells: Record<number, XSpreadsheetCell> }> = {
+      0: {
+        cells: {
+          0: { text: "10" }, // A1
+          1: { text: "=A1*2" }, // B1 (pure)
+          2: { text: "=TODAY()" }, // C1 (volatile)
+          3: { text: '=C1&"!"' }, // D1 (transitively volatile)
+          4: { text: "=B1+5" }, // E1 (pure sibling)
+          5: { text: "=NOW()" }, // F1 (volatile)
+        },
+      },
+    };
+
+    let getCellCalls = 0;
+    const proxy: XSpreadsheetDataProxy = {
+      name: "Sheet1",
+      getData: () => ({ name: "Sheet1", rows: backingRows }),
+      setCellText: (r, c, text) => {
+        backingRows[r].cells[c] = { text };
+      },
+      getCell: (r, c) => {
+        getCellCalls++;
+        return backingRows[r]?.cells?.[c];
+      },
+      rows: {
+        clear: () => {},
+        _: backingRows,
+      },
+    };
+
+    const frameCache = new Map<string, FormulaScalar>();
+    const uninstall = installXSpreadsheetFormulaHook(
+      () => [proxy],
+      () => frameCache,
+    );
+
+    try {
+      const ev = mockHooks.evaluator;
+      expect(ev).not.toBeNull();
+      if (!ev) return;
+
+      // Initial evaluation at dataVersion 0
+      expect(ev("=A1*2", proxy, 0, 1)).toBe("20");
+      expect(ev("=B1+5", proxy, 0, 4)).toBe("25");
+      expect(ev("=TODAY()", proxy, 0, 2)).toBe("2026-01-01");
+      expect(ev('=C1&"!"', proxy, 0, 3)).toBe("2026-01-01!");
+      const nowDay1 = ev("=NOW()", proxy, 0, 5);
+      expect(nowDay1.startsWith("2026-01-01")).toBe(true);
+
+      // Mutating A1 without bumping dataVersion returns cached pure values
+      backingRows[0].cells[0] = { text: "20" };
+      const callsBeforeCacheHit = getCellCalls;
+      expect(ev("=A1*2", proxy, 0, 1)).toBe("20");
+      expect(ev("=B1+5", proxy, 0, 4)).toBe("25");
+      expect(getCellCalls).toBe(callsBeforeCacheHit);
+
+      // Advance clock without bumping dataVersion: volatile + transitive cells re-evaluate,
+      // pure sibling E1 stays cached (not poisoned).
+      vi.setSystemTime(new Date("2026-01-02T15:30:00Z"));
+      expect(ev("=TODAY()", proxy, 0, 2)).toBe("2026-01-02");
+      expect(ev('=C1&"!"', proxy, 0, 3)).toBe("2026-01-02!");
+      expect(ev("=NOW()", proxy, 0, 5).startsWith("2026-01-02")).toBe(true);
+      const callsBeforeSibling = getCellCalls;
+      expect(ev("=B1+5", proxy, 0, 4)).toBe("25");
+      expect(getCellCalls).toBe(callsBeforeSibling);
+
+      // Bumping dataVersion invalidates cache and recomputes pure cells from new A1=20
+      mockHooks.bumpDataVersion();
+      expect(ev("=A1*2", proxy, 0, 1)).toBe("40");
+      expect(ev("=B1+5", proxy, 0, 4)).toBe("45");
+    } finally {
+      uninstall();
+      if (originalHooks === undefined) {
+        delete win.__websheetXSpreadsheet;
+      } else {
+        win.__websheetXSpreadsheet = originalHooks;
+      }
+      vi.useRealTimers();
+    }
   });
 });

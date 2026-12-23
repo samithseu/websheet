@@ -433,4 +433,197 @@ test.describe("WebSheet UI & Interaction Regressions", () => {
     expect(warningStyle.borderColor).not.toBe(neutralStyle.borderColor);
     expect(warningStyle.backgroundColor).not.toBe(neutralStyle.backgroundColor);
   });
+
+  test("floating image and textbox never click through, steal editor focus, or delete cell text", async ({
+    page,
+  }) => {
+    await openBlankSheet(page);
+
+    const coordInput = page.locator("#ws-cell-coord-input");
+    const formulaInput = page.locator("#ws-formula-input");
+    const cellEditor = page.locator(".x-spreadsheet-editor");
+    const overlayer = page.locator(".x-spreadsheet-overlayer");
+    const box = (await overlayer.boundingBox())!;
+
+    // Populate A1
+    await page.mouse.click(box.x + 110, box.y + 37);
+    await expect(coordInput).toHaveValue("A1");
+    await formulaInput.fill("Keep A1");
+    await formulaInput.press("Enter");
+
+    // Select D4 and populate D4
+    await page.mouse.click(box.x + 410, box.y + 112);
+    await expect(coordInput).toHaveValue("D4");
+    await formulaInput.fill("Keep D4");
+    await formulaInput.press("Enter");
+
+    // Re-select D4 (Enter moves selection down to D5)
+    await page.mouse.click(box.x + 410, box.y + 112);
+    await expect(coordInput).toHaveValue("D4");
+
+    const assertNoClickThrough = async () => {
+      await expect(coordInput).toHaveValue("D4");
+      await expect(cellEditor).not.toBeVisible();
+    };
+
+    const dragBy = async (locator: import("@playwright/test").Locator, dx: number, dy: number) => {
+      const bb = (await locator.boundingBox())!;
+      const cx = bb.x + bb.width / 2;
+      const cy = bb.y + bb.height / 2;
+      await page.mouse.move(cx, cy);
+      await page.mouse.down();
+      await page.mouse.move(cx + dx, cy + dy, { steps: 6 });
+      await page.mouse.up();
+    };
+
+    // 1. Insert floating image anchored at D4
+    const pngBuffer = await createSolidRedPngBuffer(page);
+    await page.getByRole("menuitem", { name: "Insert" }).click();
+    const chooserPromise = page.waitForEvent("filechooser");
+    await page.getByRole("menuitem", { name: /Image over cell/i }).click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: "floating-red.png",
+      mimeType: "image/png",
+      buffer: pngBuffer,
+    });
+
+    const floatingImg = page.locator('[aria-roledescription="Floating image"]');
+    await expect(floatingImg).toBeVisible();
+    await assertNoClickThrough();
+
+    // Click, drag right/down, then drag left/up across cells
+    await floatingImg.click();
+    await assertNoClickThrough();
+    await dragBy(floatingImg, 45, 30);
+    await assertNoClickThrough();
+    await dragBy(floatingImg, -60, -40);
+    await assertNoClickThrough();
+
+    // Drag SE & NW resize handles
+    await dragBy(floatingImg.locator('[aria-label="Resize se"]'), 32, 24);
+    await assertNoClickThrough();
+    await dragBy(floatingImg.locator('[aria-label="Resize nw"]'), -16, -12);
+    await assertNoClickThrough();
+
+    // Inspector Dock actions on floating image
+    const dock = page.getByRole("toolbar", { name: "Overlay object actions" });
+    await expect(dock).toBeVisible();
+    await dock.getByRole("button", { name: "Bring forward" }).click();
+    await assertNoClickThrough();
+    await dock.getByRole("button", { name: "Send backward" }).click();
+    await assertNoClickThrough();
+    await dock.getByRole("button", { name: "Delete object" }).click();
+    await expect(floatingImg).not.toBeVisible();
+    await assertNoClickThrough();
+
+    // 2. Insert Textbox anchored at D4
+    await page.getByRole("menuitem", { name: "Insert" }).click();
+    await page.getByRole("menuitem", { name: "Textbox" }).click();
+    const textbox = page.locator('[aria-roledescription="Textbox"]');
+    await expect(textbox).toBeVisible();
+    await assertNoClickThrough();
+
+    // Click, drag right/down, then drag left/up across cells
+    await textbox.click();
+    await assertNoClickThrough();
+    await dragBy(textbox, 50, 35);
+    await assertNoClickThrough();
+    await dragBy(textbox, -65, -45);
+    await assertNoClickThrough();
+
+    // Drag SE & NW resize handles
+    await dragBy(textbox.locator('[aria-label="Resize se"]'), 40, 28);
+    await assertNoClickThrough();
+    await dragBy(textbox.locator('[aria-label="Resize nw"]'), -18, -14);
+    await assertNoClickThrough();
+
+    // Double-click textbox, type with Enter newline and Backspace
+    await textbox.dblclick();
+    const textarea = textbox.getByRole("textbox", { name: "Edit textbox content" });
+    await expect(textarea).toBeVisible();
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type("Line 1");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Line 2X");
+    await page.keyboard.press("Backspace");
+    await expect(textarea).toHaveValue("Line 1\nLine 2");
+    await assertNoClickThrough();
+
+    // Inspector Dock actions on textbox (Bring forward, Send backward, Delete object)
+    await dock.getByRole("button", { name: "Bring forward" }).click();
+    await assertNoClickThrough();
+    await dock.getByRole("button", { name: "Send backward" }).click();
+    await assertNoClickThrough();
+    await dock.getByRole("button", { name: "Delete object" }).click();
+    await expect(textbox).not.toBeVisible();
+    await assertNoClickThrough();
+
+    // Underlying cell text in D4 and A1 must remain intact
+    await expect(formulaInput).toHaveValue("Keep D4");
+    await page.mouse.click(box.x + 110, box.y + 37);
+    await expect(coordInput).toHaveValue("A1");
+    await expect(formulaInput).toHaveValue("Keep A1");
+  });
+
+  test("scrollbars keep transparent inner track and full opacity across Light, Dark, and OS-Dark", async ({
+    page,
+  }) => {
+    await openBlankSheet(page);
+
+    for (const theme of THEME_CASES) {
+      await applyThemeCase(page, theme);
+
+      const hBar = page.locator(".x-spreadsheet-scrollbar.horizontal");
+      const vBar = page.locator(".x-spreadsheet-scrollbar.vertical");
+      const hInner = page.locator(".x-spreadsheet-scrollbar.horizontal > div");
+      const vInner = page.locator(".x-spreadsheet-scrollbar.vertical > div");
+
+      await expect(hBar).toHaveCSS("opacity", "1");
+      await expect(vBar).toHaveCSS("opacity", "1");
+
+      await expect(hInner).not.toHaveCSS("background-color", "rgb(221, 221, 221)");
+      await expect(vInner).not.toHaveCSS("background-color", "rgb(221, 221, 221)");
+      await expect(hInner).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(vInner).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+
+  test("HomeScreen cards elevate above both resting card and page backdrop on hover across themes", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    const backdrop = page.locator("div.bg-surface").first();
+    const cards = [
+      page.getByRole("button", { name: /New Spreadsheet/i }),
+      page.getByRole("button", { name: /Open Spreadsheet/i }),
+      page.locator('section[aria-labelledby="templates-heading"] button').first(),
+    ];
+
+    for (const theme of THEME_CASES) {
+      await applyThemeCase(page, theme);
+
+      const backdropBg = await backdrop.evaluate((el) => getComputedStyle(el).backgroundColor);
+
+      for (const card of cards) {
+        // Move pointer off cards so resting color is measured cleanly
+        await page.mouse.move(10, 10);
+        await expect
+          .poll(() => card.evaluate((el) => getComputedStyle(el).backgroundColor))
+          .toBeTruthy();
+        const restingBg = await card.evaluate((el) => getComputedStyle(el).backgroundColor);
+
+        await card.hover();
+        await expect(card, `hovered ${theme.name} differs from resting`).not.toHaveCSS(
+          "background-color",
+          restingBg,
+        );
+        await expect(card, `hovered ${theme.name} differs from backdrop`).not.toHaveCSS(
+          "background-color",
+          backdropBg,
+        );
+      }
+    }
+  });
 });
