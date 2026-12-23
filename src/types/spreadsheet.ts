@@ -235,6 +235,8 @@ export interface WebSheetXSpreadsheetHooks {
   evaluator: XSpreadsheetFormulaEvaluator | null;
   cellImageRenderer: XSpreadsheetCellImageDrawer | null;
   canvasTheme: CanvasThemePalette | null;
+  dataVersion: number;
+  bumpDataVersion: () => void;
   setEvaluator: (fn: XSpreadsheetFormulaEvaluator | null) => void;
   setCellImageRenderer: (fn: XSpreadsheetCellImageDrawer | null) => void;
   setCanvasTheme: (palette: CanvasThemePalette | null) => void;
