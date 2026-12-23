@@ -1,6 +1,6 @@
 @import "./styles/tokens.css";
-@import "./styles/elements.css";
 @import "tailwindcss";
+@import "./styles/elements.css";
 
 @theme inline {
   --color-paper: var(--paper);
@@ -227,13 +227,75 @@ dialog .overflow-y-auto {
   font-weight: 600 !important;
 }
 
+/* Theme-aware selection & autofill handle overrides (must remain unlayered to beat xspreadsheet.css) */
+.x-spreadsheet-selector {
+  --ws-grid-accent: var(--accent);
+  --ws-grid-selection-bg: rgba(0, 110, 232, 0.1);
+  --ws-grid-autofill-bg: rgba(0, 110, 232, 0.08);
+}
+
+:where(:root[data-theme="dark"]) .x-spreadsheet-selector {
+  --ws-grid-accent: var(--accent-text);
+  --ws-grid-selection-bg: rgba(96, 165, 250, 0.16);
+  --ws-grid-autofill-bg: rgba(96, 165, 250, 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :where(:root:not([data-theme="light"])) .x-spreadsheet-selector {
+    --ws-grid-accent: var(--accent-text);
+    --ws-grid-selection-bg: rgba(96, 165, 250, 0.16);
+    --ws-grid-autofill-bg: rgba(96, 165, 250, 0.14);
+  }
+}
+
+.x-spreadsheet-selector .x-spreadsheet-selector-area {
+  box-sizing: content-box;
+  border-color: var(--ws-grid-accent);
+  background: var(--ws-grid-selection-bg);
+}
+
+.x-spreadsheet-selector .x-spreadsheet-selector-clipboard {
+  box-sizing: content-box;
+  border-color: var(--ws-grid-accent);
+}
+
+.x-spreadsheet-selector .x-spreadsheet-selector-autofill {
+  box-sizing: border-box;
+  border: 2px dashed var(--ws-grid-accent);
+  background: var(--ws-grid-autofill-bg);
+}
+
+.x-spreadsheet-selector .x-spreadsheet-selector-corner {
+  box-sizing: content-box;
+  width: 6px;
+  height: 6px;
+  right: -5px;
+  bottom: -5px;
+  border: 2px solid var(--paper);
+  border-radius: 1.5px;
+  background: var(--ws-grid-accent);
+}
+
 /* Native <dialog> resets, backdrops, and settle animations */
-dialog {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  margin: auto;
+@layer base {
+  dialog {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    margin: auto;
+  }
+
+  /* Popover API resets and positioning */
+  [popover] {
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    inset: unset;
+    overflow: visible;
+  }
 }
 
 dialog::backdrop {
@@ -253,17 +315,6 @@ dialog[open] {
     opacity: 1;
     transform: scale(1) translateY(0);
   }
-}
-
-/* Popover API resets and positioning */
-[popover] {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent !important;
-  color: inherit;
-  inset: unset;
-  overflow: visible;
 }
 
 [popover]:popover-open {

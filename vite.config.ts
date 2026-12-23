@@ -108,6 +108,30 @@ function xSpreadsheetHooksPlugin(): Plugin {
         "table corner box fill",
       );
 
+      // 7. Delete cell.image and cell.formula alongside text/value on Delete/Backspace/context menu
+      out = replaceExact(
+        out,
+        `"text"===n?(i.text&&delete i.text,i.value&&delete i.value)`,
+        `"text"===n?(void 0!==i.text&&delete i.text,void 0!==i.value&&delete i.value,void 0!==i.image&&delete i.image,void 0!==i.formula&&delete i.formula)`,
+        "Rows.deleteCell text",
+      );
+
+      // 8. Clamp negative header drags in Selector.showAutofill and hide preview inside selection
+      out = replaceExact(
+        out,
+        `key:"showAutofill",value:function(t,e){if(-1!==t||-1!==e){var n=this.range,r=n.sri,i=n.sci,o=n.eri,a=n.eci,l=t,c=e,s=r-t,u=o-t,f=a-e;if(i-e>0)this.arange=new v(r,c,o,i-1);else if(s>0)this.arange=new v(l,i,r-1,a);else if(f<0)this.arange=new v(r,a+1,o,c);else{if(!(u<0))return void(this.arange=null);this.arange=new v(o+1,i,l,a)}`,
+        `key:"showAutofill",value:function(t,e){if(!0){t<0&&(t=0),e<0&&(e=0);var n=this.range,r=n.sri,i=n.sci,o=n.eri,a=n.eci,l=t,c=e,s=r-t,u=o-t,f=a-e;if(i-e>0)this.arange=new v(r,c,o,i-1);else if(s>0)this.arange=new v(l,i,r-1,a);else if(f<0)this.arange=new v(r,a+1,o,c);else{if(!(u<0))return void(this.arange=null,this.hideAutofill());this.arange=new v(o+1,i,l,a)}`,
+        "Selector.showAutofill",
+      );
+
+      // 9. Cache overlayer bounding rect, guard AutoFilter on corner click, and avoid premature autofill on mousedown
+      out = replaceExact(
+        out,
+        `function hl(t){var e=this,n=this.selector,r=this.data,i=this.table,o=this.sortFilter,a=t.offsetX,l=t.offsetY,c=t.target.className==="".concat(kt,"-selector-corner"),s=r.getCellRectByXY(a,l),u=s.left,f=s.top,h=s.width,p=s.height,d=s.ri,y=s.ci,v=r.autoFilter;if(v.includes(d,y)&&u+h-20<a&&f+p-20<l){var b=v.items(y,function(t,e){return r.rows.getCell(t,e)});return o.hide(),o.set(y,b,v.getFilter(y),v.getSort(y)),void o.setOffset({left:u,top:f+p+2})}t.shiftKey||(c?n.showAutofill(d,y):nl.call(this,!1,d,y),mt(window,function(t){var i=r.getCellRectByXY(t.offsetX,t.offsetY);d=i.ri,y=i.ci,c?n.showAutofill(d,y):1!==t.buttons||t.shiftKey||nl.call(e,!0,d,y,!0,!0)}`,
+        `function hl(t){var e=this,n=this.selector,r=this.data,i=this.table,o=this.sortFilter,__wsOv=this.overlayerEl&&this.overlayerEl.el,__wsRect=__wsOv?__wsOv.getBoundingClientRect():null,a=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientX?t.clientX-__wsRect.left:t.offsetX,l=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientY?t.clientY-__wsRect.top:t.offsetY,c=t.target.className==="".concat(kt,"-selector-corner"),s=r.getCellRectByXY(a,l),u=s.left,f=s.top,h=s.width,p=s.height,d=s.ri,y=s.ci,v=r.autoFilter;if(!c&&v.includes(d,y)&&u+h-20<a&&f+p-20<l){var b=v.items(y,function(t,e){return r.rows.getCell(t,e)});return o.hide(),o.set(y,b,v.getFilter(y),v.getSort(y)),void o.setOffset({left:u,top:f+p+2})}t.shiftKey||(c?(n.arange=null,n.hideAutofill()):nl.call(this,!1,d,y),mt(window,function(t){var __wsMx=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientX?t.clientX-__wsRect.left:t.offsetX,__wsMy=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientY?t.clientY-__wsRect.top:t.offsetY,i=r.getCellRectByXY(__wsMx,__wsMy);d=i.ri,y=i.ci,c?n.showAutofill(d,y):1!==t.buttons||t.shiftKey||nl.call(e,!0,d,y,!0,!0)}`,
+        "overlayerMousedown hl",
+      );
+
       patched = true;
       return { code: out, map: null };
     },

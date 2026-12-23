@@ -202,29 +202,48 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
       onSheetDirtyRef.current?.();
     }, []);
 
+    const focusGrid = useCallback(() => {
+      const overlayer = containerRef.current?.querySelector(
+        ".x-spreadsheet-overlayer",
+      ) as HTMLElement | null;
+      if (overlayer) {
+        if (!overlayer.hasAttribute("tabindex")) overlayer.tabIndex = 0;
+        overlayer.focus();
+      } else {
+        containerRef.current?.focus();
+      }
+      const s = spreadsheetInstanceRef.current;
+      if (s?.sheet) {
+        s.sheet.focusing = true;
+      }
+    }, []);
+
     const handleConvertImageToCell = useCallback(
       (obj: FloatingImageObject) => {
         const s = spreadsheetInstanceRef.current;
         if (!s?.sheet?.data) return;
         const { r, c } = activeCellPosRef.current;
         const proxy = s.sheet.data;
-        const existing = proxy.getCell(r, c);
-        if (existing) {
-          existing.image = {
-            assetId: obj.assetId,
-            fit: "contain",
-            altText: obj.altText,
-          };
-        } else {
-          proxy.setCellText(r, c, "", "finished");
-          const created = proxy.getCell(r, c);
-          if (created) {
-            created.image = {
-              assetId: obj.assetId,
-              fit: "contain",
-              altText: obj.altText,
-            };
+        const imageRef = {
+          assetId: obj.assetId,
+          fit: "contain" as const,
+          altText: obj.altText,
+        };
+        const applyMutation = () => {
+          const cell = proxy.rows.getCellOrNew?.(r, c) ?? proxy.getCell(r, c);
+          if (cell) {
+            cell.text ??= "";
+            cell.image = imageRef;
+          } else {
+            proxy.setCellText(r, c, "", "finished");
+            const created = proxy.getCell(r, c);
+            if (created) created.image = imageRef;
           }
+        };
+        if (proxy.changeData) {
+          proxy.changeData(applyMutation);
+        } else {
+          applyMutation();
         }
         const list = (assetsRef.current.overlaysBySheet[obj.sheetName] ?? []).filter(
           (item) => item.id !== obj.id,
@@ -234,8 +253,9 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         s.reRender();
         onSheetDirtyRef.current?.();
         onAnnounceRef.current?.("Converted floating image into active cell.");
+        requestAnimationFrame(() => focusGrid());
       },
-      [handleUpdateOverlays],
+      [focusGrid, handleUpdateOverlays],
     );
 
     // Sync live theme palette changes
@@ -405,29 +425,48 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         assetsRef.current = nextAssets;
         onAssetsChangeRef.current?.(nextAssets);
 
-        let cell = proxy.getCell(r, c);
-        if (!cell) {
-          proxy.setCellText(r, c, "", "finished");
-          cell = proxy.getCell(r, c);
-        }
-        if (cell) {
-          cell.image = {
-            assetId: asset.id,
-            fit,
-            altText: asset.altText || asset.filename || "Image",
-          };
+        const imageRef = {
+          assetId: asset.id,
+          fit,
+          altText: asset.altText || asset.filename || "Image",
+        };
+        const applyMutation = () => {
+          const cell = proxy.rows.getCellOrNew?.(r, c) ?? proxy.getCell(r, c);
+          if (cell) {
+            cell.text ??= "";
+            cell.image = imageRef;
+          } else {
+            proxy.setCellText(r, c, "", "finished");
+            const created = proxy.getCell(r, c);
+            if (created) created.image = imageRef;
+          }
+        };
+        if (proxy.changeData) {
+          proxy.changeData(applyMutation);
+        } else {
+          applyMutation();
         }
         s.reRender();
         onSheetDirtyRef.current?.();
         onAnnounceRef.current?.(`Inserted image into ${XLSX.utils.encode_cell({ r, c })}.`);
+        focusGrid();
       },
       removeImageInCell: () => {
         const s = spreadsheetInstanceRef.current;
         if (!s?.sheet?.data) return;
         const { r, c } = activeCellPosRef.current;
-        const cell = s.sheet.data.getCell(r, c);
+        const proxy = s.sheet.data;
+        const cell = proxy.getCell(r, c);
         if (cell?.image) {
-          delete cell.image;
+          const applyMutation = () => {
+            const target = proxy.getCell(r, c);
+            if (target?.image) delete target.image;
+          };
+          if (proxy.changeData) {
+            proxy.changeData(applyMutation);
+          } else {
+            applyMutation();
+          }
           s.reRender();
           onSheetDirtyRef.current?.();
           onAnnounceRef.current?.("Removed cell image.");
@@ -495,17 +534,7 @@ export const SpreadsheetGrid = forwardRef<SpreadsheetGridRef, SpreadsheetGridPro
         onAnnounceRef.current?.("Inserted textbox.");
         return obj;
       },
-      focusGrid: () => {
-        const overlayer = containerRef.current?.querySelector(
-          ".x-spreadsheet-overlayer",
-        ) as HTMLElement | null;
-        if (overlayer) {
-          if (!overlayer.hasAttribute("tabindex")) overlayer.tabIndex = 0;
-          overlayer.focus();
-        } else {
-          containerRef.current?.focus();
-        }
-      },
+      focusGrid,
       setCanvasTheme: (palette: CanvasThemePalette) => {
         getXSpreadsheetHooks()?.setCanvasTheme(palette);
         spreadsheetInstanceRef.current?.reRender?.();
