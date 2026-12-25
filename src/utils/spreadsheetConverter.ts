@@ -1,6 +1,9 @@
 import * as XLSX from "xlsx";
 import {
   ensureSheetDimensions,
+  type XlsxFallbackReason,
+  type XlsxSaveResult,
+  type XlsxSourcePackage,
   type XSpreadsheetCell,
   type XSpreadsheetCol,
   type XSpreadsheetData,
@@ -23,8 +26,13 @@ import {
   formatFormulaValue,
   type FormulaScalar,
 } from "./formulaEngine";
-import { extractAssetsFromXlsxBuffer, injectAssetsIntoXlsxBuffer } from "./ooxmlAssets";
+import {
+  extractAssetsFromXlsxBuffer,
+  hasCustomCellFonts,
+  injectAssetsIntoXlsxBuffer,
+} from "./ooxmlAssets";
 import { createEmptyWorkbookAssets, type WorkbookAssets } from "../types/workbookAssets";
+import { buildXlsxSourcePackage, patchXlsxPackageSurgically } from "./xlsxSurgicalPatcher";
 
 export { SUPPORTED_FORMULA_NAMES };
 
@@ -586,12 +594,14 @@ function isZipBuffer(buffer: ArrayBuffer): boolean {
 
 /**
  * Reads any spreadsheet file (`.xlsx`, `.xls`, `.csv`, `.ods`, etc.) into
- * normalized `XSpreadsheetData` plus extracted OOXML `WorkbookAssets` (when ZIP-based).
+ * normalized `XSpreadsheetData` plus extracted OOXML `WorkbookAssets` (when ZIP-based)
+ * and an optional immutable `xlsxSource` package for surgical pass-through saving.
  */
 export async function readSpreadsheetPackage(file: File | Blob): Promise<{
   sheets: XSpreadsheetData;
   assets: WorkbookAssets;
   warnings: string[];
+  xlsxSource?: XlsxSourcePackage;
 }> {
   const arrayBuffer = await file.arrayBuffer();
   const wb = XLSX.read(arrayBuffer, {
@@ -611,26 +621,74 @@ export async function readSpreadsheetPackage(file: File | Blob): Promise<{
     wb,
     baseSheets,
   );
-  return { sheets: normalizeSpreadsheetData(sheets, assets), assets, warnings };
+  const normalizedSheets = normalizeSpreadsheetData(sheets, assets);
+  const xlsxSource = buildXlsxSourcePackage(arrayBuffer, normalizedSheets, assets);
+  return {
+    sheets: normalizedSheets,
+    assets,
+    warnings,
+    ...(xlsxSource ? { xlsxSource } : {}),
+  };
 }
+
+const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 /**
  * Exports workbook + embedded media/overlays as a standards-compliant `.xlsx` Blob.
+ * Uses surgical pass-through patching when a valid `xlsxSource` is supplied, falling back
+ * transparently to SheetJS rebuild on structural edits or validation failure.
  */
-export function workbookToXlsxBlobWithAssets(
+export function exportWorkbookToXlsx(
   sheets: XSpreadsheetData,
   assets: WorkbookAssets,
-): Blob {
-  const wb = xSpreadsheetToWorkbook(sheets);
+  options?: { xlsxSource?: XlsxSourcePackage; sheetStructureMutated?: boolean },
+): XlsxSaveResult {
+  let fallbackReason: XlsxFallbackReason | undefined;
+
+  if (options?.xlsxSource) {
+    const res = patchXlsxPackageSurgically(options.xlsxSource, sheets, assets, {
+      sheetStructureMutated: options.sheetStructureMutated,
+    });
+    if (res.patched) {
+      return {
+        blob: new Blob([res.bytes as BlobPart], { type: XLSX_MIME }),
+        mode: res.unchanged ? "passthrough-unchanged" : "passthrough",
+      };
+    }
+    fallbackReason = res.reason;
+  } else {
+    fallbackReason = "no-source-package";
+  }
+
+  const normalizedData = normalizeSpreadsheetData(sheets, assets);
+  const wb = xSpreadsheetToWorkbook(normalizedData);
   const wbout = XLSX.write(wb, {
     bookType: "xlsx",
     type: "array",
   });
   const baseBytes = new Uint8Array(wbout as ArrayBuffer);
-  const finalBytes = injectAssetsIntoXlsxBuffer(baseBytes, sheets, assets);
-  return new Blob([finalBytes as BlobPart], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
+  const hasOverlays = Object.values(assets.overlaysBySheet).some((list) => list.length > 0);
+  const hasMedia = Object.keys(assets.media).length > 0;
+  const finalBytes =
+    hasOverlays || hasMedia || hasCustomCellFonts(normalizedData)
+      ? injectAssetsIntoXlsxBuffer(baseBytes, normalizedData, assets)
+      : baseBytes;
+  return {
+    blob: new Blob([finalBytes as BlobPart], { type: XLSX_MIME }),
+    mode: "rebuild",
+    fallbackReason,
+  };
+}
+
+/**
+ * Backward-compatible wrapper returning only the exported `.xlsx` Blob.
+ */
+export function workbookToXlsxBlobWithAssets(
+  sheets: XSpreadsheetData,
+  assets: WorkbookAssets,
+  options?: { xlsxSource?: XlsxSourcePackage; sheetStructureMutated?: boolean },
+): Blob {
+  return exportWorkbookToXlsx(sheets, assets, options).blob;
 }
 
 /**
