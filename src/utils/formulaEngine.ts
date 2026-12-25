@@ -533,12 +533,6 @@ export function adaptSheetsToFormulaSources(
   }));
 }
 
-function normalizeSources(
-  sheets: XSpreadsheetData | ReadonlyArray<FormulaSheetSource>,
-): ReadonlyArray<FormulaSheetSource> {
-  return adaptSheetsToFormulaSources(sheets);
-}
-
 // ============================================================================
 // Value Coercion & Criteria Matching
 // ============================================================================
@@ -2389,7 +2383,7 @@ export function evaluateWorkbookFormula(
   const expr = trimmed.slice(1).trim();
   if (!expr) return "";
 
-  const sources = normalizeSources(sheets);
+  const sources = adaptSheetsToFormulaSources(sheets);
   const ctx: EvalContext = {
     sources,
     sheetIndex,
@@ -2415,7 +2409,7 @@ export function evaluateSheetCell(
   evalCache?: Map<string, FormulaScalar>,
   visiting?: Set<string>,
 ): FormulaScalar {
-  const sources = normalizeSources(sheets);
+  const sources = adaptSheetsToFormulaSources(sheets);
   const ctx: EvalContext = {
     sources,
     sheetIndex,

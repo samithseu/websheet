@@ -4,7 +4,7 @@ import {
   type PersistedSessionSnapshot,
   type XlsxSourcePackage,
 } from "../types/spreadsheet";
-import type { MediaAsset } from "../types/workbookAssets";
+import { pruneUnreferencedMedia, type MediaAsset } from "../types/workbookAssets";
 
 export const DB_NAME = "websheet-recovery-db";
 export const DB_VERSION = 3;
@@ -267,28 +267,6 @@ function errorMeta(err: unknown): { errorName?: string; errorMessage?: string } 
   return {};
 }
 
-function collectReferencedMediaIds(snapshot: PersistedSessionSnapshot): Set<string> {
-  const referenced = new Set<string>();
-  for (const sheet of snapshot.sheets) {
-    if (!sheet.rows || typeof sheet.rows !== "object") continue;
-    for (const rKey of Object.keys(sheet.rows)) {
-      if (rKey === "len") continue;
-      const row = sheet.rows[Number(rKey)];
-      if (!row || typeof row !== "object" || !row.cells) continue;
-      for (const cKey of Object.keys(row.cells)) {
-        const cell = row.cells[Number(cKey)];
-        if (cell?.image?.assetId) referenced.add(cell.image.assetId);
-      }
-    }
-  }
-  for (const list of Object.values(snapshot.assets.overlaysBySheet)) {
-    for (const item of list) {
-      if (item.kind === "image" && item.assetId) referenced.add(item.assetId);
-    }
-  }
-  return referenced;
-}
-
 async function runSave(snapshot: PersistedSessionSnapshot, epoch: number): Promise<SaveResult> {
   if (epoch !== opEpoch) {
     return { ok: false };
@@ -339,18 +317,10 @@ async function runSave(snapshot: PersistedSessionSnapshot, epoch: number): Promi
       // Escalation 2: Trim closed-sheet undo history & orphaned media
       if (snapshot.closedSheets.length > 0) {
         try {
-          const referenced = collectReferencedMediaIds(snapshot);
-          const prunedMedia: Record<string, MediaAsset> = {};
-          for (const [id, asset] of Object.entries(snapshot.assets.media)) {
-            if (referenced.has(id)) prunedMedia[id] = asset;
-          }
           const trimmedSnapshot: PersistedSessionSnapshot = {
             ...snapshot,
             xlsxSource: undefined,
-            assets: {
-              media: prunedMedia,
-              overlaysBySheet: snapshot.assets.overlaysBySheet,
-            },
+            assets: pruneUnreferencedMedia(snapshot.assets, snapshot.sheets),
             closedSheets: [],
           };
           await putSnapshotOnDb(db, trimmedSnapshot);

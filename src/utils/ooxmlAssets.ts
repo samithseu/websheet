@@ -281,6 +281,7 @@ export async function fileToValidatedMediaAsset(
 // ============================================================================
 
 export function escapeXml(str: string): string {
+  if (!str) return "";
   return str
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

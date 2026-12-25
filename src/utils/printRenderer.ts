@@ -18,6 +18,7 @@ const V_ALIGN_TO_CSS: Record<TextboxVerticalAlign, string> = {
   bottom: "flex-end",
 };
 import { collectWorkbookFontNames, ensureFontLoaded, formatCssFontFamily } from "./fontRegistry";
+import { escapeXml } from "./ooxmlAssets";
 import {
   adaptSheetsToFormulaSources,
   evaluateWorkbookFormula,
@@ -278,7 +279,7 @@ function buildCellStyleString(
 
   if (style?.font) {
     const f = style.font;
-    if (f.name) styles.push(`font-family: ${escapeHtml(formatCssFontFamily(f.name))}`);
+    if (f.name) styles.push(`font-family: ${escapeXml(formatCssFontFamily(f.name))}`);
     if (f.size) styles.push(`font-size: ${f.size}pt`);
     if (f.bold) styles.push("font-weight: 700");
     if (f.italic) styles.push("font-style: italic");
@@ -561,11 +562,11 @@ export function generatePrintPages(
           if (cell?.image?.assetId && assetUrlMap?.has(cell.image.assetId)) {
             const src = assetUrlMap.get(cell.image.assetId)!;
             const fit = cell.image.fit === "cover" ? "cover" : "contain";
-            const alt = escapeHtml(cell.image.altText || "Cell image");
-            innerHtml = `<img src="${escapeHtml(src)}" alt="${alt}" style="display:block;width:100%;height:100%;max-height:${Math.max(16, rowHeight - 4)}px;object-fit:${fit};" />`;
+            const alt = escapeXml(cell.image.altText || "Cell image");
+            innerHtml = `<img src="${escapeXml(src)}" alt="${alt}" style="display:block;width:100%;height:100%;max-height:${Math.max(16, rowHeight - 4)}px;object-fit:${fit};" />`;
           } else {
             const text = getEvaluatedCellText(cell, sheet, evalCache, formulaSources, sheetIndex);
-            innerHtml = escapeHtml(text);
+            innerHtml = escapeXml(text);
           }
 
           cellsHtml += `<td style="${cellStyleStr}"${spanAttrs}>${innerHtml}</td>`;
@@ -595,15 +596,15 @@ export function generatePrintPages(
         if (ov.kind === "image") {
           const url = assetUrlMap?.get(ov.assetId);
           if (!url) continue;
-          overlaysHtml += `<img src="${escapeHtml(url)}" alt="${escapeHtml(ov.altText)}" style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;object-fit:contain;z-index:${ov.zIndex};" />`;
+          overlaysHtml += `<img src="${escapeXml(url)}" alt="${escapeXml(ov.altText)}" style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;object-fit:contain;z-index:${ov.zIndex};" />`;
         } else {
           const s = ov.style;
           const hAlign = normalizeTextboxAlign(s.textAlign);
           const vJustify = V_ALIGN_TO_CSS[normalizeTextboxVerticalAlign(s.verticalAlign)];
           const tbFontCss = s.fontFamily
-            ? `font-family:${escapeHtml(formatCssFontFamily(s.fontFamily))};`
+            ? `font-family:${escapeXml(formatCssFontFamily(s.fontFamily))};`
             : "";
-          overlaysHtml += `<div style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;display:flex;flex-direction:column;justify-content:${vJustify};background:${escapeHtml(s.bgColor)};border:${s.borderWidth}px solid ${escapeHtml(s.borderColor)};color:${escapeHtml(s.textColor)};${tbFontCss}font-size:${s.fontSizePx * scale}px;font-weight:${s.fontWeight};text-align:${hAlign};line-height:1.4;border-radius:${s.borderRadiusPx * scale}px;padding:${6 * scale}px;overflow:hidden;box-sizing:border-box;z-index:${ov.zIndex};"><div style="width:100%;white-space:pre-wrap;word-break:break-word;">${escapeHtml(ov.text)}</div></div>`;
+          overlaysHtml += `<div style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;display:flex;flex-direction:column;justify-content:${vJustify};background:${escapeXml(s.bgColor)};border:${s.borderWidth}px solid ${escapeXml(s.borderColor)};color:${escapeXml(s.textColor)};${tbFontCss}font-size:${s.fontSizePx * scale}px;font-weight:${s.fontWeight};text-align:${hAlign};line-height:1.4;border-radius:${s.borderRadiusPx * scale}px;padding:${6 * scale}px;overflow:hidden;box-sizing:border-box;z-index:${ov.zIndex};"><div style="width:100%;white-space:pre-wrap;word-break:break-word;">${escapeXml(ov.text)}</div></div>`;
         }
       }
 
@@ -616,7 +617,7 @@ export function generatePrintPages(
       const pageHtml = `
         <div class="print-page-content" style="width: 100%; height: 100%; display: flex; flex-direction: column;">
           <div style="font-size: 10px; color: #64748b; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-            <span>${escapeHtml(sheet.name)}</span>
+            <span>${escapeXml(sheet.name)}</span>
             <span>Page ${chunkIdx + 1} of ${pageRowChunks.length}</span>
           </div>
           <div style="flex: 1; min-height: 0; overflow: hidden; position: relative;">
@@ -717,7 +718,7 @@ export async function triggerIframePrint(
   if (!win || !doc) return;
 
   const baseHref =
-    typeof document !== "undefined" && document.baseURI ? escapeHtml(document.baseURI) : "";
+    typeof document !== "undefined" && document.baseURI ? escapeXml(document.baseURI) : "";
   const fontFaceCss = collectSameOriginFontFaceRules();
 
   const pagesHtml = pages
@@ -807,14 +808,4 @@ export async function triggerIframePrint(
     window.clearTimeout(fallbackTimer);
     cleanup();
   }
-}
-
-function escapeHtml(str: string): string {
-  if (!str) return "";
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
 }

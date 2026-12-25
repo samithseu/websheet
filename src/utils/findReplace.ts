@@ -14,6 +14,28 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function forEachTextCell(
+  sheet: XSpreadsheetData[number],
+  cb: (r: number, c: number, cell: XSpreadsheetCell, text: string) => void,
+) {
+  const rows = sheet.rows || {};
+  const rowKeys = Object.keys(rows);
+  for (let i = 0; i < rowKeys.length; i++) {
+    const r = parseInt(rowKeys[i], 10);
+    if (isNaN(r)) continue;
+    const row = rows[r];
+    if (!row || !row.cells) continue;
+    const colKeys = Object.keys(row.cells);
+    for (let j = 0; j < colKeys.length; j++) {
+      const c = parseInt(colKeys[j], 10);
+      if (isNaN(c)) continue;
+      const cell = row.cells[c];
+      if (!cell || cell.text === undefined || cell.text === null) continue;
+      cb(r, c, cell, String(cell.text));
+    }
+  }
+}
+
 /**
  * Searches the entire workbook for cells matching the query.
  * Uses XLSX.utils.encode_cell to ensure cell references beyond column Z are accurate (e.g. AA1).
@@ -31,37 +53,19 @@ export function searchWorkbook(
   for (let sheetIdx = 0; sheetIdx < data.length; sheetIdx++) {
     const sheet = data[sheetIdx];
     const sheetName = sheet.name || `Sheet${sheetIdx + 1}`;
-    const rows = sheet.rows || {};
-    const rowKeys = Object.keys(rows);
-
-    for (let i = 0; i < rowKeys.length; i++) {
-      const r = parseInt(rowKeys[i], 10);
-      if (isNaN(r)) continue;
-      const row = rows[r];
-      if (!row || !row.cells) continue;
-      const colKeys = Object.keys(row.cells);
-
-      for (let j = 0; j < colKeys.length; j++) {
-        const c = parseInt(colKeys[j], 10);
-        if (isNaN(c)) continue;
-        const cell = row.cells[c];
-        if (!cell || cell.text === undefined || cell.text === null) continue;
-
-        const cellStr = String(cell.text);
-        const targetStr = matchCase ? cellStr : cellStr.toLowerCase();
-
-        if (targetStr.includes(normalizedQuery)) {
-          results.push({
-            sheetIndex: sheetIdx,
-            sheetName,
-            rowIndex: r,
-            colIndex: c,
-            cellRef: XLSX.utils.encode_cell({ r, c }),
-            originalText: cellStr,
-          });
-        }
+    forEachTextCell(sheet, (r, c, _cell, cellStr) => {
+      const targetStr = matchCase ? cellStr : cellStr.toLowerCase();
+      if (targetStr.includes(normalizedQuery)) {
+        results.push({
+          sheetIndex: sheetIdx,
+          sheetName,
+          rowIndex: r,
+          colIndex: c,
+          cellRef: XLSX.utils.encode_cell({ r, c }),
+          originalText: cellStr,
+        });
       }
-    }
+    });
   }
 
   return results;
