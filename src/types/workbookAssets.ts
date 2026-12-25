@@ -56,6 +56,7 @@ export interface TextboxStyle {
   fontWeight: 400 | 500 | 600 | 700;
   textAlign: "left" | "center" | "right";
   borderRadiusPx: number;
+  fontFamily?: string;
 }
 
 export interface TextboxObject {

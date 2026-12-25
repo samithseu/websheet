@@ -21,10 +21,45 @@ export interface XSpreadsheetCol {
   style?: number;
 }
 
+export interface XSpreadsheetFont {
+  name?: string;
+  size?: number;
+  bold?: boolean;
+  italic?: boolean;
+}
+
+export interface XSpreadsheetStyle {
+  bgcolor?: string;
+  color?: string;
+  align?: "left" | "center" | "right" | string;
+  valign?: "top" | "middle" | "bottom" | string;
+  textwrap?: boolean;
+  strike?: boolean;
+  underline?: boolean;
+  format?: string;
+  border?: Record<string, unknown>;
+  font?: XSpreadsheetFont;
+  [key: string]: unknown;
+}
+
+export interface XSpreadsheetFontOption {
+  key: string;
+  title: string;
+  group: "khmer" | "english" | "system";
+}
+
+export type XSpreadsheetAutofillHandler = (
+  dataProxy: XSpreadsheetDataProxy,
+  srcRange: { sri: number; sci: number; eri: number; eci: number },
+  dstRange: { sri: number; sci: number; eri: number; eci: number },
+  what: "all" | "text" | "format",
+  ctrlOrAltPressed: boolean,
+) => void;
+
 export interface XSpreadsheetSheet {
   name: string;
   freeze?: string;
-  styles?: unknown[];
+  styles?: XSpreadsheetStyle[];
   merges?: string[];
   validations?: unknown[];
   autofilter?: unknown;
@@ -79,6 +114,11 @@ export interface XSpreadsheetDataProxy {
   getCellTextOrDefault?: (r: number, c: number) => string;
   changeData?: (cb: () => void) => void;
   deleteCell?: (what?: "all" | "text" | "format" | "merge") => void;
+  styles?: XSpreadsheetStyle[];
+  autofill?: (
+    range: { sri: number; sci: number; eri: number; eci: number },
+    what?: "all" | "text" | "format",
+  ) => void;
   rows: {
     clear: () => void;
     height?: number;
@@ -109,6 +149,7 @@ export interface XSpreadsheetDataProxy {
       sci: number;
       eri: number;
       eci: number;
+      set?: (sri: number, sci: number, eri: number, eci: number) => void;
     };
     set: (ri: number, ci: number, indexesUpdated?: boolean) => void;
   };
@@ -240,6 +281,114 @@ export interface WebSheetXSpreadsheetHooks {
   setEvaluator: (fn: XSpreadsheetFormulaEvaluator | null) => void;
   setCellImageRenderer: (fn: XSpreadsheetCellImageDrawer | null) => void;
   setCanvasTheme: (palette: CanvasThemePalette | null) => void;
+  fonts?: XSpreadsheetFontOption[] | null;
+  setFonts?: (fonts: XSpreadsheetFontOption[] | null) => void;
+  onFontSelect?: ((fontName: string) => void) | null;
+  setOnFontSelect?: (fn: ((fontName: string) => void) | null) => void;
+  autofillHandler?: XSpreadsheetAutofillHandler | null;
+  setAutofillHandler?: (fn: XSpreadsheetAutofillHandler | null) => void;
+  onCornerDoubleClick?: ((sheet: XSpreadsheetSheetInternal) => void) | null;
+  setOnCornerDoubleClick?: (fn: ((sheet: XSpreadsheetSheetInternal) => void) | null) => void;
+  autofillModifier?: boolean;
+}
+
+function decodeA1CellRef(ref: string): { r: number; c: number } | null {
+  const m = /^([A-Za-z]+)(\d+)$/.exec(ref.trim());
+  if (!m) return null;
+  const colStr = m[1].toUpperCase();
+  const rowNum = Number.parseInt(m[2], 10);
+  if (!Number.isFinite(rowNum) || rowNum < 1) return null;
+  let col = 0;
+  for (let i = 0; i < colStr.length; i++) {
+    col = col * 26 + (colStr.charCodeAt(i) - 64);
+  }
+  return { r: rowNum - 1, c: col - 1 };
+}
+
+/**
+ * Pure, non-mutating dimension recovery covering populated cells, A1 merges,
+ * and overlay bottom-right bounds. Keeps zero external imports (no `xlsx`).
+ */
+export function ensureSheetDimensions(
+  sheets: XSpreadsheetData,
+  assets?: WorkbookAssets,
+): XSpreadsheetData {
+  let anyChanged = false;
+  const result = sheets.map((sheet) => {
+    let maxRow = 0;
+    let maxCol = 0;
+
+    if (sheet.rows && typeof sheet.rows === "object") {
+      for (const rKey of Object.keys(sheet.rows)) {
+        if (rKey === "len") continue;
+        const ri = Number(rKey);
+        if (!Number.isInteger(ri) || ri < 0) continue;
+        const row = sheet.rows[ri];
+        if (!row || typeof row !== "object") continue;
+        if (ri > maxRow) maxRow = ri;
+        if (row.cells && typeof row.cells === "object") {
+          for (const cKey of Object.keys(row.cells)) {
+            const ci = Number(cKey);
+            if (!Number.isInteger(ci) || ci < 0) continue;
+            if (ci > maxCol) maxCol = ci;
+          }
+        }
+      }
+    }
+
+    if (sheet.cols && typeof sheet.cols === "object") {
+      for (const cKey of Object.keys(sheet.cols)) {
+        if (cKey === "len") continue;
+        const ci = Number(cKey);
+        if (!Number.isInteger(ci) || ci < 0) continue;
+        if (ci > maxCol) maxCol = ci;
+      }
+    }
+
+    if (Array.isArray(sheet.merges)) {
+      for (const merge of sheet.merges) {
+        if (typeof merge !== "string") continue;
+        const parts = merge.split(":");
+        const endPart = parts[parts.length - 1];
+        const decoded = decodeA1CellRef(endPart);
+        if (decoded) {
+          if (decoded.r > maxRow) maxRow = decoded.r;
+          if (decoded.c > maxCol) maxCol = decoded.c;
+        }
+      }
+    }
+
+    const overlays = assets?.overlaysBySheet?.[sheet.name];
+    if (Array.isArray(overlays)) {
+      for (const item of overlays) {
+        if (!item?.from) continue;
+        const endCol = item.from.col + Math.ceil((item.from.colOffPx + item.widthPx) / 110);
+        const endRow = item.from.row + Math.ceil((item.from.rowOffPx + item.heightPx) / 26);
+        if (endRow > maxRow) maxRow = endRow;
+        if (endCol > maxCol) maxCol = endCol;
+      }
+    }
+
+    const currentRowLen = typeof sheet.rows?.len === "number" ? sheet.rows.len : 100;
+    const currentColLen = typeof sheet.cols?.len === "number" ? sheet.cols.len : 26;
+    const targetRowLen = Math.max(currentRowLen, maxRow + 1);
+    const targetColLen = Math.max(currentColLen, maxCol + 1);
+
+    if (sheet.rows?.len === targetRowLen && sheet.cols?.len === targetColLen) {
+      return sheet;
+    }
+
+    anyChanged = true;
+    const nextRows = sheet.rows ? { ...sheet.rows, len: targetRowLen } : { len: targetRowLen };
+    const nextCols = sheet.cols ? { ...sheet.cols, len: targetColLen } : { len: targetColLen };
+    return {
+      ...sheet,
+      rows: nextRows,
+      cols: nextCols,
+    };
+  });
+
+  return anyChanged ? result : sheets;
 }
 
 export function getSpreadsheetFactory():
