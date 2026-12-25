@@ -1,41 +1,48 @@
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import { ShieldCheck, X, HardDrive, WifiOff, Lock, CheckCircle2, Layers } from "lucide-react";
+import { ModalDialog } from "./ModalDialog";
 
 interface PrivacyDialogProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
+const PRIVACY_ITEMS = [
+  {
+    Icon: HardDrive,
+    iconClass: "text-ink",
+    title: "Local IndexedDB Session Recovery",
+    body: (
+      <>
+        Auto-save snapshots stay strictly inside your browser&apos;s local{" "}
+        <code className="ui-code">websheet-recovery-db</code> IndexedDB database so you can recover
+        accidentally closed tabs offline.
+      </>
+    ),
+  },
+  {
+    Icon: Layers,
+    iconClass: "text-ink",
+    title: "App-Shell Precaching Only",
+    body: "The Service Worker caches only static application code, styles, fonts, and icons—never spreadsheet files or embedded user media.",
+  },
+  {
+    Icon: WifiOff,
+    iconClass: "text-ink",
+    title: "Offline Standalone PWA",
+    body: "Disconnect your network at any time. Formula evaluation, OOXML image round-trip, and virtual printing all run locally in RAM.",
+  },
+  {
+    Icon: CheckCircle2,
+    iconClass: "text-[var(--success-ink)]",
+    title: "Verifiable in DevTools",
+    body: "Open DevTools > Network. Creating, editing, recovering, or exporting spreadsheets triggers zero external HTTP requests.",
+  },
+] as const;
+
 export const PrivacyDialog: React.FC<PrivacyDialogProps> = ({ isOpen, onClose }) => {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (isOpen) {
-      invokerRef.current = document.activeElement as HTMLElement | null;
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-      invokerRef.current?.focus();
-    }
-  }, [isOpen]);
-
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="privacy-dialog-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onClose();
-      }}
-      className="outline-none"
-    >
+    <ModalDialog isOpen={isOpen} onClose={onClose} ariaLabelledBy="privacy-dialog-title">
       <div className="bg-paper rounded-2xl w-[92vw] max-w-lg overflow-hidden border border-edge shadow-xl">
         <div className="px-6 py-4 border-b border-line flex items-center justify-between bg-surface">
           <div className="flex items-center gap-2.5">
@@ -72,58 +79,17 @@ export const PrivacyDialog: React.FC<PrivacyDialogProps> = ({ isOpen, onClose })
           </div>
 
           <div className="space-y-3 pt-1">
-            <div className="flex items-start gap-3">
-              <span className="ui-icon-tile text-ink mt-0.5">
-                <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-              <div>
-                <p className="font-medium text-ink">Local IndexedDB Session Recovery</p>
-                <p className="text-muted mt-0.5 leading-relaxed">
-                  Auto-save snapshots stay strictly inside your browser&apos;s local{" "}
-                  <code className="ui-code">websheet-recovery-db</code> IndexedDB database so you
-                  can recover accidentally closed tabs offline.
-                </p>
+            {PRIVACY_ITEMS.map(({ Icon, iconClass, title, body }) => (
+              <div key={title} className="flex items-start gap-3">
+                <span className={`ui-icon-tile mt-0.5 ${iconClass}`}>
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
+                <div>
+                  <p className="font-medium text-ink">{title}</p>
+                  <p className="text-muted mt-0.5 leading-relaxed">{body}</p>
+                </div>
               </div>
-            </div>
-
-            <div className="flex items-start gap-3">
-              <span className="ui-icon-tile text-ink mt-0.5">
-                <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-              <div>
-                <p className="font-medium text-ink">App-Shell Precaching Only</p>
-                <p className="text-muted mt-0.5 leading-relaxed">
-                  The Service Worker caches only static application code, styles, fonts, and
-                  icons—never spreadsheet files or embedded user media.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-3">
-              <span className="ui-icon-tile text-ink mt-0.5">
-                <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-              <div>
-                <p className="font-medium text-ink">Offline Standalone PWA</p>
-                <p className="text-muted mt-0.5 leading-relaxed">
-                  Disconnect your network at any time. Formula evaluation, OOXML image round-trip,
-                  and virtual printing all run locally in RAM.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-start gap-3">
-              <span className="ui-icon-tile text-[var(--success-ink)] mt-0.5">
-                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-              <div>
-                <p className="font-medium text-ink">Verifiable in DevTools</p>
-                <p className="text-muted mt-0.5 leading-relaxed">
-                  Open DevTools &gt; Network. Creating, editing, recovering, or exporting
-                  spreadsheets triggers zero external HTTP requests.
-                </p>
-              </div>
-            </div>
+            ))}
           </div>
         </div>
 
@@ -133,6 +99,6 @@ export const PrivacyDialog: React.FC<PrivacyDialogProps> = ({ isOpen, onClose })
           </button>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 };

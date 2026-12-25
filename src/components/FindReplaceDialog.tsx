@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import { X, Search, ChevronDown, ChevronUp } from "lucide-react";
 import type { XSpreadsheetData } from "../types/spreadsheet";
 import {
@@ -6,6 +6,7 @@ import {
   replaceSingleOccurrence,
   replaceAllOccurrences,
 } from "../utils/findReplace";
+import { ModalDialog } from "./ModalDialog";
 
 interface FindReplaceDialogProps {
   isOpen: boolean;
@@ -22,26 +23,11 @@ export const FindReplaceDialog: React.FC<FindReplaceDialogProps> = ({
   onSelectCell,
   onUpdateData,
 }) => {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
   const [findText, setFindText] = useState("");
   const [replaceText, setReplaceText] = useState("");
   const [matchCase, setMatchCase] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (isOpen) {
-      invokerRef.current = document.activeElement as HTMLElement | null;
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-      invokerRef.current?.focus();
-    }
-  }, [isOpen]);
 
   const handleClose = () => {
     setStatusMessage(null);
@@ -107,18 +93,7 @@ export const FindReplaceDialog: React.FC<FindReplaceDialogProps> = ({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="find-replace-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        handleClose();
-      }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) handleClose();
-      }}
-      className="outline-none"
-    >
+    <ModalDialog isOpen={isOpen} onClose={handleClose} ariaLabelledBy="find-replace-title">
       <div className="bg-paper rounded-2xl w-[92vw] max-w-md overflow-hidden border border-edge shadow-xl">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-surface">
@@ -281,6 +256,6 @@ export const FindReplaceDialog: React.FC<FindReplaceDialogProps> = ({
           </div>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 };

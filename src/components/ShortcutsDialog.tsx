@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import { X, Keyboard, Smartphone } from "lucide-react";
+import { ModalDialog } from "./ModalDialog";
 
 interface ShortcutsDialogProps {
   isOpen: boolean;
@@ -30,35 +31,8 @@ const SHORTCUTS: ShortcutItem[] = [
 ];
 
 export const ShortcutsDialog: React.FC<ShortcutsDialogProps> = ({ isOpen, onClose }) => {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (isOpen) {
-      invokerRef.current = document.activeElement as HTMLElement | null;
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-      invokerRef.current?.focus();
-    }
-  }, [isOpen]);
-
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="shortcuts-dialog-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onClose();
-      }}
-      className="outline-none"
-    >
+    <ModalDialog isOpen={isOpen} onClose={onClose} ariaLabelledBy="shortcuts-dialog-title">
       <div className="bg-paper rounded-2xl w-[92vw] max-w-lg overflow-hidden border border-edge shadow-xl">
         <div className="px-6 py-4 border-b border-line flex items-center justify-between bg-surface">
           <div className="flex items-center gap-2.5">
@@ -126,6 +100,6 @@ export const ShortcutsDialog: React.FC<ShortcutsDialogProps> = ({ isOpen, onClos
           </button>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 };

@@ -23,6 +23,7 @@ import {
   triggerIframePrint,
 } from "../utils/printRenderer";
 import { ensureWorkbookFontsLoaded } from "../utils/fontRegistry";
+import { ModalDialog } from "./ModalDialog";
 
 interface PrintDialogProps {
   isOpen: boolean;
@@ -43,8 +44,6 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
   filename,
   assets,
 }) => {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
   const previewContainerRef = useRef<HTMLDivElement>(null);
 
   const [config, setConfig] = useState<PrintConfig>(() => {
@@ -102,16 +101,8 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
   }, [selectedRange]);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
     if (isOpen) {
-      invokerRef.current = document.activeElement as HTMLElement | null;
-      if (!dialog.open) dialog.showModal();
       void ensureWorkbookFontsLoaded(data, assets);
-    } else if (dialog.open) {
-      dialog.close();
-      invokerRef.current?.focus();
     }
   }, [isOpen, data, assets]);
 
@@ -142,18 +133,7 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="print-dialog-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onClose();
-      }}
-      className="outline-none"
-    >
+    <ModalDialog isOpen={isOpen} onClose={onClose} ariaLabelledBy="print-dialog-title">
       <div className="bg-paper rounded-2xl w-[96vw] max-w-6xl h-[92vh] flex flex-col overflow-hidden border border-edge shadow-xl">
         {/* Top Header */}
         <div className="h-14 px-4 sm:px-6 border-b border-line flex items-center justify-between bg-surface shrink-0 gap-2">
@@ -439,6 +419,6 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
           </div>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 };

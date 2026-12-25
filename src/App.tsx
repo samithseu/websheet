@@ -68,11 +68,7 @@ import {
 } from "./utils/theme";
 import { SAMPLE_TEMPLATES } from "./utils/sampleData";
 import type { CellRange } from "./utils/printRenderer";
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-}
+import type { BeforeInstallPromptEvent } from "./types/spreadsheet";
 
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 

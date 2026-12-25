@@ -3,6 +3,18 @@ import type { CanvasThemePalette } from "../types/spreadsheet";
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
+export const THEME_LABELS: Record<ThemePreference, string> = {
+  system: "System",
+  light: "Light",
+  dark: "Dark",
+};
+
+export function cycleThemePreference(pref: ThemePreference): ThemePreference {
+  if (pref === "system") return "light";
+  if (pref === "light") return "dark";
+  return "system";
+}
+
 const STORAGE_KEY = "websheet:theme";
 
 const LIGHT_THEME_COLOR = "#ffffff";

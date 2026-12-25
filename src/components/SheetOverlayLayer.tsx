@@ -1018,27 +1018,21 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                   className="h-6 max-w-[120px] rounded border border-edge bg-paper px-1 text-xs text-ink"
                 >
                   <option value="">Default font</option>
-                  <optgroup label="Khmer Fonts">
-                    {FONT_CATALOG.filter((f) => f.group === "khmer").map((f) => (
-                      <option key={f.key} value={f.key}>
-                        {f.title}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="English Fonts">
-                    {FONT_CATALOG.filter((f) => f.group === "english").map((f) => (
-                      <option key={f.key} value={f.key}>
-                        {f.title}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="System Fonts">
-                    {FONT_CATALOG.filter((f) => f.group === "system").map((f) => (
-                      <option key={f.key} value={f.key}>
-                        {f.title}
-                      </option>
-                    ))}
-                  </optgroup>
+                  {(
+                    [
+                      ["Khmer Fonts", "khmer"],
+                      ["English Fonts", "english"],
+                      ["System Fonts", "system"],
+                    ] as const
+                  ).map(([label, group]) => (
+                    <optgroup key={group} label={label}>
+                      {FONT_CATALOG.filter((f) => f.group === group).map((f) => (
+                        <option key={f.key} value={f.key}>
+                          {f.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
                 </select>
               </>
             )}

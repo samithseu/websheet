@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import { AlertTriangle, X } from "lucide-react";
+import { ModalDialog } from "./ModalDialog";
 
 interface ConfirmDialogProps {
   isOpen: boolean;
@@ -20,36 +21,13 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onConfirm,
   onCancel,
 }) => {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (isOpen) {
-      invokerRef.current = document.activeElement as HTMLElement | null;
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-      invokerRef.current?.focus();
-    }
-  }, [isOpen]);
-
   return (
-    <dialog
-      ref={dialogRef}
+    <ModalDialog
+      isOpen={isOpen}
+      onClose={onCancel}
       role="alertdialog"
-      aria-labelledby="confirm-dialog-title"
-      aria-describedby="confirm-dialog-desc"
-      onCancel={(e) => {
-        e.preventDefault();
-        onCancel();
-      }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onCancel();
-      }}
-      className="outline-none"
+      ariaLabelledBy="confirm-dialog-title"
+      ariaDescribedBy="confirm-dialog-desc"
     >
       <div className="bg-paper rounded-2xl w-[92vw] max-w-md overflow-hidden border border-edge shadow-xl">
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-surface">
@@ -94,6 +72,6 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </button>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 };

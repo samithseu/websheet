@@ -22,14 +22,10 @@ import {
 } from "lucide-react";
 import { SAMPLE_TEMPLATES } from "../utils/sampleData";
 import { APP_VERSION, COMMIT_HASH, COMMIT_URL, isDevCommit, REPO_URL } from "../utils/version";
-import type { ThemePreference } from "../utils/theme";
+import { cycleThemePreference, type ThemePreference } from "../utils/theme";
+import type { BeforeInstallPromptEvent } from "../types/spreadsheet";
 import { GithubIcon } from "./icons/GithubIcon";
 import { WebSheetLogo } from "./icons/WebSheetLogo";
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-}
 
 export interface RecoverableSessionSummary {
   filename: string;
@@ -113,8 +109,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const cycleTheme = () => {
     if (!onThemeChange) return;
-    const order: ThemePreference[] = ["system", "light", "dark"];
-    onThemeChange(order[(order.indexOf(themePreference) + 1) % order.length]);
+    onThemeChange(cycleThemePreference(themePreference));
   };
 
   const themeLabel =
@@ -447,69 +442,49 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             Architecture & Security Guarantees
           </h2>
           <div className="ui-hairline-grid grid-cols-1 sm:grid-cols-2 rounded-xl overflow-hidden border border-line">
-            <div className="ui-card p-5 gap-3">
-              <div className="flex items-center justify-between">
-                <span className="ui-icon-tile text-ink">
-                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                </span>
-                <span className="ui-badge ui-badge-success text-[11px]">0 network egress</span>
+            {[
+              {
+                Icon: ShieldCheck,
+                badge: "0 network egress",
+                badgeClass: "ui-badge ui-badge-success text-[11px]",
+                title: "Client-Side Memory Sandbox",
+                body: "Workbooks, formulas, and embedded images stay inside browser RAM and local IndexedDB recovery. Nothing ever leaves your device.",
+              },
+              {
+                Icon: WifiOff,
+                badge: "App shell cached",
+                badgeClass: "ui-badge text-[11px]",
+                title: "Offline & Installable PWA",
+                body: "Precached with a Service Worker. Install as a standalone app and reopen closed sessions straight from local IndexedDB.",
+              },
+              {
+                Icon: Cpu,
+                badge: "~55 Excel functions",
+                badgeClass: "ui-badge text-[11px]",
+                title: "Unified Formula & OOXML Engine",
+                body: "Native support for XLOOKUP, SUMIFS, IFERROR, cross-sheet refs, in-cell images, floating drawings, and textboxes round-tripped in `.xlsx`.",
+              },
+              {
+                Icon: Keyboard,
+                badge: "WCAG 2.2 AA",
+                badgeClass: "ui-badge text-[11px]",
+                title: "Keyboard-First & Accessible",
+                body: "Full keyboard navigation, Light/Dark modes, tab-undo (`Ctrl+Shift+T`), and sandboxed iframe printing with embedded media.",
+              },
+            ].map(({ Icon, badge, badgeClass, title, body }) => (
+              <div key={title} className="ui-card p-5 gap-3">
+                <div className="flex items-center justify-between">
+                  <span className="ui-icon-tile text-ink">
+                    <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                  </span>
+                  <span className={badgeClass}>{badge}</span>
+                </div>
+                <div>
+                  <h3 className="text-sm font-medium text-ink">{title}</h3>
+                  <p className="text-xs text-ink-soft mt-1 leading-relaxed">{body}</p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-sm font-medium text-ink">Client-Side Memory Sandbox</h3>
-                <p className="text-xs text-ink-soft mt-1 leading-relaxed">
-                  Workbooks, formulas, and embedded images stay inside browser RAM and local
-                  IndexedDB recovery. Nothing ever leaves your device.
-                </p>
-              </div>
-            </div>
-
-            <div className="ui-card p-5 gap-3">
-              <div className="flex items-center justify-between">
-                <span className="ui-icon-tile text-ink">
-                  <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-                </span>
-                <span className="ui-badge text-[11px]">App shell cached</span>
-              </div>
-              <div>
-                <h3 className="text-sm font-medium text-ink">Offline & Installable PWA</h3>
-                <p className="text-xs text-ink-soft mt-1 leading-relaxed">
-                  Precached with a Service Worker. Install as a standalone app and reopen closed
-                  sessions straight from local IndexedDB.
-                </p>
-              </div>
-            </div>
-
-            <div className="ui-card p-5 gap-3">
-              <div className="flex items-center justify-between">
-                <span className="ui-icon-tile text-ink">
-                  <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-                </span>
-                <span className="ui-badge text-[11px]">~55 Excel functions</span>
-              </div>
-              <div>
-                <h3 className="text-sm font-medium text-ink">Unified Formula & OOXML Engine</h3>
-                <p className="text-xs text-ink-soft mt-1 leading-relaxed">
-                  Native support for XLOOKUP, SUMIFS, IFERROR, cross-sheet refs, in-cell images,
-                  floating drawings, and textboxes round-tripped in `.xlsx`.
-                </p>
-              </div>
-            </div>
-
-            <div className="ui-card p-5 gap-3">
-              <div className="flex items-center justify-between">
-                <span className="ui-icon-tile text-ink">
-                  <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
-                </span>
-                <span className="ui-badge text-[11px]">WCAG 2.2 AA</span>
-              </div>
-              <div>
-                <h3 className="text-sm font-medium text-ink">Keyboard-First & Accessible</h3>
-                <p className="text-xs text-ink-soft mt-1 leading-relaxed">
-                  Full keyboard navigation, Light/Dark modes, tab-undo (`Ctrl+Shift+T`), and
-                  sandboxed iframe printing with embedded media.
-                </p>
-              </div>
-            </div>
+            ))}
           </div>
         </section>
       </main>

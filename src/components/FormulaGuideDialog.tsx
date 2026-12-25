@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { X, Plus, Search } from "lucide-react";
 import { FORMULA_CATALOG, FORMULA_CATEGORIES, type FormulaCategory } from "../utils/formulaCatalog";
+import { ModalDialog } from "./ModalDialog";
 
 interface FormulaGuideDialogProps {
   isOpen: boolean;
@@ -13,23 +14,8 @@ export const FormulaGuideDialog: React.FC<FormulaGuideDialogProps> = ({
   onClose,
   onInsertFormula,
 }) => {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<FormulaCategory | "All">("All");
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (isOpen) {
-      invokerRef.current = document.activeElement as HTMLElement | null;
-      if (!dialog.open) dialog.showModal();
-    } else if (dialog.open) {
-      dialog.close();
-      invokerRef.current?.focus();
-    }
-  }, [isOpen]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -46,18 +32,7 @@ export const FormulaGuideDialog: React.FC<FormulaGuideDialogProps> = ({
   }, [query, category]);
 
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="formula-guide-title"
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onClose();
-      }}
-      className="outline-none"
-    >
+    <ModalDialog isOpen={isOpen} onClose={onClose} ariaLabelledBy="formula-guide-title">
       <div className="bg-paper rounded-2xl w-[92vw] max-w-3xl max-h-[85vh] flex flex-col border border-edge overflow-hidden shadow-xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-line flex items-center justify-between bg-surface">
@@ -189,6 +164,6 @@ export const FormulaGuideDialog: React.FC<FormulaGuideDialogProps> = ({
           </button>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 };

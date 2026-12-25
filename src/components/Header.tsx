@@ -31,14 +31,10 @@ import {
 } from "lucide-react";
 import { SAMPLE_TEMPLATES } from "../utils/sampleData";
 import { REPO_URL } from "../utils/version";
-import type { ThemePreference } from "../utils/theme";
+import { cycleThemePreference, type ThemePreference } from "../utils/theme";
+import type { BeforeInstallPromptEvent } from "../types/spreadsheet";
 import { GithubIcon } from "./icons/GithubIcon";
 import { WebSheetLogo } from "./icons/WebSheetLogo";
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-}
 
 interface HeaderProps {
   filename: string;
@@ -98,19 +94,12 @@ export const Header: React.FC<HeaderProps> = React.memo(function Header({
   themePreference = "system",
   onThemeChange,
   onFocusGrid,
-  deferredInstallPrompt: propDeferredInstallPrompt,
-  onInstallClick: propOnInstallClick,
+  deferredInstallPrompt,
+  onInstallClick,
 }) {
   const [isEditingName, setIsEditingName] = useState(false);
   const [tempName, setTempName] = useState(filename);
-  const [localDeferredInstallPrompt, setLocalDeferredInstallPrompt] =
-    useState<BeforeInstallPromptEvent | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-
-  const deferredInstallPrompt =
-    propDeferredInstallPrompt !== undefined
-      ? propDeferredInstallPrompt
-      : localDeferredInstallPrompt;
 
   const fileBtnRef = useRef<HTMLButtonElement>(null);
   const editBtnRef = useRef<HTMLButtonElement>(null);
@@ -125,29 +114,6 @@ export const Header: React.FC<HeaderProps> = React.memo(function Header({
     "menu-insert": insertBtnRef,
     "menu-templates": templatesBtnRef,
     "menu-export": exportBtnRef,
-  };
-
-  useEffect(() => {
-    if (propDeferredInstallPrompt !== undefined) return;
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setLocalDeferredInstallPrompt(e as BeforeInstallPromptEvent);
-    };
-    window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
-    return () => window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
-  }, [propDeferredInstallPrompt]);
-
-  const handleInstallClick = async () => {
-    if (propOnInstallClick) {
-      propOnInstallClick();
-      return;
-    }
-    if (!deferredInstallPrompt) return;
-    await deferredInstallPrompt.prompt();
-    const { outcome } = await deferredInstallPrompt.userChoice;
-    if (outcome === "accepted") {
-      setLocalDeferredInstallPrompt(null);
-    }
   };
 
   const handleNameSubmit = () => {
@@ -264,9 +230,7 @@ export const Header: React.FC<HeaderProps> = React.memo(function Header({
 
   const cycleTheme = () => {
     if (!onThemeChange) return;
-    const order: ThemePreference[] = ["system", "light", "dark"];
-    const next = order[(order.indexOf(themePreference) + 1) % order.length];
-    onThemeChange(next);
+    onThemeChange(cycleThemePreference(themePreference));
   };
 
   const themeLabel =
@@ -380,7 +344,7 @@ export const Header: React.FC<HeaderProps> = React.memo(function Header({
           {deferredInstallPrompt && (
             <button
               type="button"
-              onClick={() => void handleInstallClick()}
+              onClick={onInstallClick}
               className="ui-btn-secondary ui-btn-sm touch-target gap-1.5"
               title="Install WebSheet"
               aria-label="Install WebSheet app"
