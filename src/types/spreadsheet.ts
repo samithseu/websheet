@@ -83,6 +83,77 @@ export interface ClosedSheetSnapshot {
   closedAt: number;
 }
 
+export interface XlsxSourceSheetManifest {
+  name: string;
+  sheetId: string;
+  rId: string;
+  /** Leading-slash CFB path, e.g. "/xl/worksheets/sheet1.xml" */
+  sheetPath: string;
+  /** Leading-slash CFB path, e.g. "/xl/worksheets/_rels/sheet1.xml.rels" */
+  relsPath: string;
+  /** Existing primary drawing path if present at open time, e.g. "/xl/drawings/drawing1.xml" */
+  drawingPath?: string;
+}
+
+export interface XlsxCellBaseline {
+  /** Normalized display/raw text (formulas prefixed with "=" if grid-supported) */
+  t: string;
+  /** Preserved unsupported formula body (without "=") if imported via cell.formula */
+  f?: string;
+  /** Baseline index into XlsxSheetBaseline.styles (for imported fonts/styles) */
+  s?: number;
+  /** Baseline in-cell image assetId */
+  img?: string;
+  fit?: "contain" | "cover";
+  alt?: string;
+}
+
+export interface XlsxSheetBaseline {
+  name: string;
+  /** Canonical sorted A1:B2 merge strings */
+  merges: string[];
+  /** Explicit imported column widths (px) keyed by 0-based col index */
+  colWidths: Record<number, number>;
+  /** Explicit imported row heights (px) keyed by 0-based row index */
+  rowHeights: Record<number, number>;
+  /** Snapshot of imported sheet.styles[] (e.g. Phase 2B cell fonts) */
+  styles: XSpreadsheetStyle[];
+  /** Sparse map keyed by `${row}:${col}` for populated/styled/image cells only */
+  cells: Record<string, XlsxCellBaseline>;
+}
+
+export interface XlsxSourcePackage {
+  /** Deterministic content-derived ID for write-once IDB deduplication */
+  id: string;
+  /** Unmodified original .xlsx ZIP bytes */
+  bytes: Uint8Array;
+  /** Cached bytes.byteLength for O(1) persistence cap checks */
+  byteLength: number;
+  sheetManifest: XlsxSourceSheetManifest[];
+  baselineSheets: XlsxSheetBaseline[];
+  /** Deep-cloned overlay metadata per sheet (references MediaAsset IDs; zero binary duplication) */
+  baselineOverlaysBySheet: Record<string, SheetOverlayObject[]>;
+  /** True if workbook already had XLRICHVALUE, <valueMetadata>, /xl/richData/rdrichvalue.xml, or /xl/cellimages.xml */
+  hasExistingInCellImageParts: boolean;
+}
+
+export type XlsxFallbackReason =
+  | "no-source-package"
+  | "sheets-changed"
+  | "unsupported-xml-prefix"
+  | "shared-formula-conflict"
+  | "table-header-conflict"
+  | "existing-rich-data-conflict"
+  | "validation-failed";
+
+export type XlsxSaveMode = "passthrough-unchanged" | "passthrough" | "rebuild";
+
+export interface XlsxSaveResult {
+  blob: Blob;
+  mode: XlsxSaveMode;
+  fallbackReason?: XlsxFallbackReason;
+}
+
 export interface PersistedSessionSnapshot {
   schemaVersion: 1;
   filename: string;
@@ -92,6 +163,9 @@ export interface PersistedSessionSnapshot {
   closedSheets: ClosedSheetSnapshot[];
   savedAt: number;
   hadUnsavedChanges: boolean;
+  xlsxSource?: XlsxSourcePackage;
+  /** Persisted flag preventing sheet delete+add+rename or swap bypass across tab reload */
+  sheetStructureMutated?: boolean;
 }
 
 export interface CanvasThemePalette {
