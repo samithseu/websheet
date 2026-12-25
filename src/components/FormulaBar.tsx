@@ -58,12 +58,18 @@ export const FormulaBar: React.FC<FormulaBarProps> = React.memo(function Formula
       const closed = autoCloseParentheses(inputText);
       setTextDraft(null);
       onCommitCellText(closed);
-      requestAnimationFrame(() => onFocusGrid?.());
+      const target = e.currentTarget;
+      requestAnimationFrame(() => {
+        if (document.activeElement === target) onFocusGrid?.();
+      });
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       setTextDraft(null);
-      requestAnimationFrame(() => onFocusGrid?.());
+      const target = e.currentTarget;
+      requestAnimationFrame(() => {
+        if (document.activeElement === target) onFocusGrid?.();
+      });
     }
   };
 
@@ -81,12 +87,18 @@ export const FormulaBar: React.FC<FormulaBarProps> = React.memo(function Formula
       e.stopPropagation();
       onJumpToCoord?.(coordDraft);
       setCoordDraftState(null);
-      requestAnimationFrame(() => onFocusGrid?.());
+      const target = e.currentTarget;
+      requestAnimationFrame(() => {
+        if (document.activeElement === target) onFocusGrid?.();
+      });
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       setCoordDraftState(null);
-      requestAnimationFrame(() => onFocusGrid?.());
+      const target = e.currentTarget;
+      requestAnimationFrame(() => {
+        if (document.activeElement === target) onFocusGrid?.();
+      });
     }
   };
 

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import * as XLSX from "xlsx";
 
 test.describe("WebSheet E2E Core Features", () => {
   test.beforeEach(async ({ page }) => {
@@ -740,8 +741,7 @@ test.describe("WebSheet UI & Interaction Regressions", () => {
   test("opens wide/tall .xlsx with right-side table, reloads immediately, and restores session", async ({
     page,
   }) => {
-    const XLSX = await import("xlsx");
-    const ws: import("xlsx").WorkSheet = {
+    const ws: XLSX.WorkSheet = {
       A1: { t: "n", v: 100 },
       A2: { t: "n", v: 80 },
       B1: { t: "n", f: "RANK(A1,$A$1:$A$2)", v: 1 },
@@ -792,5 +792,129 @@ test.describe("WebSheet UI & Interaction Regressions", () => {
     await coordInput.fill("B1");
     await coordInput.press("Enter");
     await expect(formulaInput).toHaveValue("=RANK(A1,$A$1:$A$2)");
+  });
+
+  test("preserves Excel theme/freeze/conditionalFormatting/calcPr on surgical save and warns on structural fallback", async ({
+    page,
+  }) => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder("utf-8");
+
+    const wb = XLSX.utils.book_new();
+    const ws1: XLSX.WorkSheet = {
+      A1: { t: "s", v: "Item" },
+      B1: { t: "n", v: 10 },
+      B2: { t: "n", f: "B1*2", v: 20 },
+      "!ref": "A1:B2",
+    };
+    XLSX.utils.book_append_sheet(wb, ws1, "Data");
+    const CFB =
+      (XLSX as unknown as { default?: { CFB: typeof XLSX.CFB } }).default?.CFB ?? XLSX.CFB;
+    const raw = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+    const cfb = CFB.read(raw, { type: "array" });
+
+    const themeEntry = CFB.find(cfb, "/xl/theme/theme1.xml");
+    const themeXml = dec
+      .decode(themeEntry!.content as Uint8Array)
+      .replace(/name="[^"]*"/, 'name="SurgicalTheme"');
+    CFB.utils.cfb_add(cfb, "/xl/theme/theme1.xml", enc.encode(themeXml));
+    CFB.utils.cfb_add(
+      cfb,
+      "/xl/calcChain.xml",
+      enc.encode(
+        `<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><c r="B2" i="1"/></calcChain>`,
+      ),
+    );
+    const wbRelsEntry = CFB.find(cfb, "/xl/_rels/workbook.xml.rels");
+    CFB.utils.cfb_add(
+      cfb,
+      "/xl/_rels/workbook.xml.rels",
+      enc.encode(
+        dec
+          .decode(wbRelsEntry!.content as Uint8Array)
+          .replace(
+            "</Relationships>",
+            `<Relationship Id="rIdCalc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain" Target="calcChain.xml"/></Relationships>`,
+          ),
+      ),
+    );
+    const s1Entry = CFB.find(cfb, "/xl/worksheets/sheet1.xml");
+    let s1Xml = dec.decode(s1Entry!.content as Uint8Array);
+    s1Xml = s1Xml.replace(
+      "<sheetData>",
+      `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>`,
+    );
+    s1Xml = s1Xml.replace(
+      "</sheetData>",
+      `</sheetData><conditionalFormatting sqref="B1:B10"><cfRule type="cellIs" priority="1" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting>`,
+    );
+    CFB.utils.cfb_add(cfb, "/xl/worksheets/sheet1.xml", enc.encode(s1Xml));
+    const buf = Buffer.from(
+      CFB.write(cfb, { fileType: "zip", type: "array", compression: true }) as number[],
+    );
+
+    await page.addInitScript(() => {
+      delete (window as unknown as Record<string, unknown>).showOpenFilePicker;
+      delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+    });
+    await page.goto("/");
+    const chooserPromise = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: /Open Spreadsheet/i }).click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: "surgical.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: buf,
+    });
+    await expect(page.locator("#spreadsheet-grid")).toBeVisible();
+
+    // Edit B1 -> 25, reload, restore session, and Save (.xlsx)
+    const coordInput = page.locator("#ws-cell-coord-input");
+    const formulaInput = page.locator("#ws-formula-input");
+    await coordInput.fill("B1");
+    await coordInput.press("Enter");
+    await formulaInput.fill("25");
+    await formulaInput.press("Enter");
+    await page.waitForTimeout(1900);
+
+    await page.reload();
+    await page.getByRole("button", { name: /Restore Session/i }).click();
+    await expect(page.locator("#spreadsheet-grid")).toBeVisible();
+
+    const dlPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: /Save \(\.xlsx\)/i }).click();
+    const dl = await dlPromise;
+    const dlPath = await dl.path();
+    const fs = await import("node:fs");
+    const savedBytes = new Uint8Array(fs.readFileSync(dlPath!));
+    const savedCfb = CFB.read(savedBytes, { type: "array" });
+
+    expect(dec.decode(CFB.find(savedCfb, "/xl/theme/theme1.xml")!.content as Uint8Array)).toContain(
+      'name="SurgicalTheme"',
+    );
+    const savedS1 = dec.decode(
+      CFB.find(savedCfb, "/xl/worksheets/sheet1.xml")!.content as Uint8Array,
+    );
+    expect(savedS1).toContain('state="frozen"');
+    expect(savedS1).toContain("<conditionalFormatting");
+    expect(savedS1).toContain("<v>25</v>");
+    expect(dec.decode(CFB.find(savedCfb, "/xl/workbook.xml")!.content as Uint8Array)).toContain(
+      'fullCalcOnLoad="1"',
+    );
+    expect(CFB.find(savedCfb, "/xl/calcChain.xml")).toBeNull();
+
+    // Add a sheet tab (+), reload, restore, save -> triggers rebuild fallback warning toast
+    const menuItems = page.locator(".x-spreadsheet-bottombar .x-spreadsheet-menu > li");
+    await menuItems.first().locator(".x-spreadsheet-icon").first().click();
+    await expect(menuItems).toHaveCount(3);
+    await page.waitForTimeout(1900);
+    await page.reload();
+    await page.getByRole("button", { name: /Restore Session/i }).click();
+    await expect(page.locator("#spreadsheet-grid")).toBeVisible();
+
+    const dl2Promise = page.waitForEvent("download");
+    await page.getByRole("button", { name: /Save \(\.xlsx\)/i }).click();
+    await dl2Promise;
+    await expect(page.locator('[role="status"].ui-dock')).toContainText(/standard rebuild/i);
   });
 });
