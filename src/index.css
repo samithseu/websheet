@@ -118,7 +118,7 @@ dialog .overflow-y-auto {
 .x-spreadsheet-editor .x-spreadsheet-editor-area textarea {
   background-color: var(--paper) !important;
   color: var(--ink) !important;
-  font-family: var(--ui-font-mono) !important;
+  font-family: var(--ui-font-mono);
   font-size: 13px !important;
 }
 
@@ -233,6 +233,63 @@ dialog .overflow-y-auto {
 
 .x-spreadsheet-item.divider {
   border-bottom-color: var(--line) !important;
+}
+
+/* Grouped searchable font dropdown */
+.x-spreadsheet-dropdown-font {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow: hidden;
+}
+
+.x-spreadsheet-dropdown-font .ws-font-search-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px;
+  background-color: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+
+.x-spreadsheet-dropdown-font .ws-font-search {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background-color: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.x-spreadsheet-dropdown-font .ws-font-search:focus {
+  border-color: var(--ws-grid-accent);
+}
+
+.x-spreadsheet-dropdown-font .ws-font-items {
+  overflow-y: auto;
+  max-height: 270px;
+  padding: 4px 0;
+}
+
+.x-spreadsheet-dropdown-font .ws-font-group-label {
+  padding: 6px 12px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  user-select: none;
+}
+
+.x-spreadsheet-dropdown-font .ws-font-empty {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
 }
 
 /* Color palette, border palette & sort-filter chrome in Dark & OS-Dark */

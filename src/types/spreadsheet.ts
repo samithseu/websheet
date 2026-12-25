@@ -118,7 +118,7 @@ export interface XSpreadsheetDataProxy {
   autofill?: (
     range: { sri: number; sci: number; eri: number; eci: number },
     what?: "all" | "text" | "format",
-  ) => void;
+  ) => boolean;
   rows: {
     clear: () => void;
     height?: number;

@@ -247,7 +247,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   {recoverableSession.sheetCount}{" "}
                   {recoverableSession.sheetCount === 1 ? "sheet" : "sheets"}
                   {recoverableSession.assetCount > 0
-                    ? ` • ${recoverableSession.assetCount} media ${recoverableSession.assetCount === 1 ? "asset" : "assets"}`
+                    ? ` • ${recoverableSession.assetCount} ${recoverableSession.assetCount === 1 ? "object" : "objects"}`
                     : ""}{" "}
                   • Saved {formatRelativeTime(recoverableSession.savedAt)}
                 </p>

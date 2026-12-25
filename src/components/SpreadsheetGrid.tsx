@@ -45,9 +45,16 @@ import {
 } from "../utils/formulaEngine";
 import { CellImageCache, createCellImageDrawer } from "../utils/cellImageRenderer";
 import { SheetOverlayLayer } from "./SheetOverlayLayer";
+import { FONT_CATALOG, ensureFontLoaded, ensureWorkbookFontsLoaded } from "../utils/fontRegistry";
+import {
+  computeAutofillCells,
+  computeFlashFill,
+  resolveDoubleClickFillRange,
+  type FlashFillResult,
+} from "../utils/autofillEngine";
 
 export interface SpreadsheetGridRef {
-  loadData: (data: XSpreadsheetData) => void;
+  loadData: (data: XSpreadsheetData, activeSheetIndex?: number) => void;
   getData: () => XSpreadsheetData;
   setCellText: (rowIndex: number, colIndex: number, text: string) => void;
   undo: () => void;
@@ -71,10 +78,12 @@ export interface SpreadsheetGridRef {
   focusGrid: () => void;
   setCanvasTheme: (palette: CanvasThemePalette) => void;
   jumpToCellCoord: (coord: string) => boolean;
+  flashFill: () => FlashFillResult;
 }
 
 interface SpreadsheetGridProps {
   initialData: XSpreadsheetData;
+  initialActiveSheetIndex?: number;
   assets?: WorkbookAssets;
   onAssetsChange?: (assets: WorkbookAssets) => void;
   onDataChange: (data: XSpreadsheetData) => void;
@@ -101,6 +110,7 @@ export const SpreadsheetGrid = memo(
     (
       {
         initialData,
+        initialActiveSheetIndex,
         assets,
         onAssetsChange,
         onDataChange,
@@ -122,6 +132,7 @@ export const SpreadsheetGrid = memo(
       const isAllSelectedRef = useRef(false);
       const selectedRangeRef = useRef<CellRange | null>(null);
       const initialDataRef = useRef(initialData);
+      const initialActiveSheetIndexRef = useRef(initialActiveSheetIndex ?? 0);
       const initialThemeRef = useRef(canvasTheme);
       const assetsRef = useRef<WorkbookAssets>(assets ?? createEmptyWorkbookAssets());
       const frameEvalCacheRef = useRef<Map<string, FormulaScalar>>(new Map());
@@ -293,21 +304,34 @@ export const SpreadsheetGrid = memo(
 
       // Expose imperative ref API
       useImperativeHandle(ref, () => ({
-        loadData: (data: XSpreadsheetData) => {
+        loadData: (data: XSpreadsheetData, activeSheetIndex?: number) => {
           const s = spreadsheetInstanceRef.current;
           if (!s) return;
           try {
-            const normalized = normalizeSpreadsheetData(data);
+            const normalized = normalizeSpreadsheetData(data, assetsRef.current);
             s.loadData(normalized);
             prevSheetNamesRef.current = normalized.map((sh) => sh.name);
             selectedRangeRef.current = null;
             setSelectedOverlayId(null);
+            if (
+              typeof activeSheetIndex === "number" &&
+              activeSheetIndex >= 0 &&
+              activeSheetIndex < normalized.length
+            ) {
+              const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
+              const targetItem = items?.[activeSheetIndex];
+              if (targetItem?.el && getActiveSheetIndexFromInstance(s) !== activeSheetIndex) {
+                targetItem.el.click();
+              }
+            }
             const idx = getActiveSheetIndexFromInstance(s);
-            const name = s.sheet?.data?.name || normalized[0]?.name || "Sheet1";
+            const name =
+              s.sheet?.data?.name || normalized[idx]?.name || normalized[0]?.name || "Sheet1";
             setActiveSheetNameState(name);
             setOverlayDataProxy(s.sheet?.data ?? null);
             setOverlayLayoutVersion((v) => v + 1);
             getXSpreadsheetHooks()?.bumpDataVersion();
+            void ensureWorkbookFontsLoaded(normalized, assetsRef.current);
             const sheetInstance = s.sheet as unknown as { print?: { preview?: () => void } };
             if (sheetInstance?.print) {
               sheetInstance.print.preview = () => onPrintRequestRef.current?.();
@@ -387,8 +411,6 @@ export const SpreadsheetGrid = memo(
           const insertIdx = Math.max(0, Math.min(snapshot.originalIndex, currentSheets.length));
           const nextSheets = currentSheets.slice();
           nextSheets.splice(insertIdx, 0, snapshot.sheet);
-          s.loadData(normalizeSpreadsheetData(nextSheets));
-          prevSheetNamesRef.current = nextSheets.map((sh) => sh.name);
           if (snapshot.overlays.length > 0) {
             const updated: WorkbookAssets = {
               ...assetsRef.current,
@@ -400,6 +422,10 @@ export const SpreadsheetGrid = memo(
             assetsRef.current = updated;
             onAssetsChangeRef.current?.(updated);
           }
+          const nextAssetsForLoad = assetsRef.current;
+          s.loadData(normalizeSpreadsheetData(nextSheets, nextAssetsForLoad));
+          prevSheetNamesRef.current = nextSheets.map((sh) => sh.name);
+          void ensureWorkbookFontsLoaded(nextSheets, nextAssetsForLoad);
           setActiveSheetNameState(snapshot.sheet.name);
           setOverlayDataProxy(s.sheet?.data ?? null);
           setOverlayLayoutVersion((v) => v + 1);
@@ -575,6 +601,58 @@ export const SpreadsheetGrid = memo(
           spreadsheetInstanceRef.current?.reRender?.();
         },
         jumpToCellCoord: (coord: string) => jumpToCellCoordRef.current(coord),
+        flashFill: (): FlashFillResult => {
+          const s = spreadsheetInstanceRef.current;
+          const proxy = s?.sheet?.data;
+          if (!s || !proxy) {
+            return { edits: [], reason: "Spreadsheet is not ready." };
+          }
+          const rows = (proxy.rows?._ ?? {}) as Record<
+            string,
+            XSpreadsheetData[number]["rows"][number]
+          >;
+          const activeRange = proxy.selector?.range ?? {
+            sri: activeCellPosRef.current.r,
+            sci: activeCellPosRef.current.c,
+            eri: activeCellPosRef.current.r,
+            eci: activeCellPosRef.current.c,
+          };
+          const maxRowLen = proxy.rows?.len ?? 100;
+          const result = computeFlashFill(rows, activeRange, maxRowLen);
+          if (result.edits.length === 0) {
+            return result;
+          }
+          const applyEdits = () => {
+            for (const edit of result.edits) {
+              const cell =
+                proxy.rows.getCellOrNew?.(edit.row, edit.col) ?? proxy.getCell(edit.row, edit.col);
+              if (cell) {
+                cell.text = edit.text ?? "";
+                if (edit.clearMeta) {
+                  delete cell.value;
+                  delete cell.formula;
+                }
+              }
+            }
+          };
+          if (proxy.changeData) {
+            proxy.changeData(applyEdits);
+          } else {
+            applyEdits();
+          }
+          frameEvalCacheRef.current.clear();
+          s.sheet?.table?.render?.();
+          onSheetDirtyRef.current?.();
+          const { r, c } = activeCellPosRef.current;
+          const activeCell = proxy.getCell(r, c);
+          onActiveCellChangeRef.current(
+            XLSX.utils.encode_cell({ r, c }),
+            activeCell?.text !== undefined ? String(activeCell.text) : "",
+            r,
+            c,
+          );
+          return result;
+        },
       }));
 
       // Mount-only imperative x-data-spreadsheet setup
@@ -600,6 +678,11 @@ export const SpreadsheetGrid = memo(
           return;
         }
 
+        const initialSheet =
+          initialDataRef.current[initialActiveSheetIndexRef.current] ?? initialDataRef.current[0];
+        const initialRowLen = Math.max(100, initialSheet?.rows?.len ?? 100);
+        const initialColLen = Math.max(26, initialSheet?.cols?.len ?? 26);
+
         const s = factory(container, {
           mode: "edit",
           showToolbar: true,
@@ -611,11 +694,11 @@ export const SpreadsheetGrid = memo(
             width: () => containerRef.current?.clientWidth || 1000,
           },
           row: {
-            len: 100,
+            len: initialRowLen,
             height: 26,
           },
           col: {
-            len: 26,
+            len: initialColLen,
             width: 110,
             indexWidth: 60,
             minWidth: 60,
@@ -661,6 +744,76 @@ export const SpreadsheetGrid = memo(
           scheduleReRender,
         );
         hooks?.setCellImageRenderer(imageDrawer);
+
+        // Register self-hosted font catalog & lazy loader + redraw on font load
+        hooks?.setFonts?.(
+          FONT_CATALOG.map((f) => ({ key: f.key, title: f.title, group: f.group })),
+        );
+        hooks?.setOnFontSelect?.((fontName) => {
+          void ensureFontLoaded(fontName).then(() => {
+            if (!cancelled) scheduleReRender();
+          });
+        });
+
+        const handleFontsLoadingDone = () => {
+          if (!cancelled) scheduleReRender();
+        };
+        if (typeof document !== "undefined" && document.fonts) {
+          document.fonts.addEventListener("loadingdone", handleFontsLoadingDone);
+        }
+
+        // Register custom Auto-Fill series handler & corner double-click fill-down
+        hooks?.setAutofillHandler?.((dataProxy, srcRange, dstRange, what, ctrlOrAltPressed) => {
+          const rows = (dataProxy.rows?._ ?? {}) as Record<
+            string,
+            XSpreadsheetData[number]["rows"][number]
+          >;
+          const result = computeAutofillCells(rows, srcRange, dstRange, what, {
+            forceIncrementSingleNumber: ctrlOrAltPressed,
+            maxRowLen: dataProxy.rows?.len ?? 100,
+            maxColLen: dataProxy.cols?.len ?? 26,
+          });
+          for (const edit of result.edits) {
+            const cell =
+              dataProxy.rows.getCellOrNew?.(edit.row, edit.col) ??
+              dataProxy.getCell(edit.row, edit.col);
+            if (!cell) continue;
+            if (edit.text !== undefined) {
+              cell.text = edit.text;
+            }
+            if (edit.clearMeta) {
+              delete cell.value;
+              delete cell.formula;
+            }
+            if (edit.style !== undefined) {
+              cell.style = edit.style;
+            }
+          }
+          if (dataProxy.selector?.range?.set) {
+            const exp = result.expandedRange;
+            dataProxy.selector.range.set(exp.sri, exp.sci, exp.eri, exp.eci);
+          }
+          frameEvalCacheRef.current.clear();
+        });
+
+        hooks?.setOnCornerDoubleClick?.((sheetInternal) => {
+          const dataProxy = sheetInternal?.data;
+          if (!dataProxy?.selector?.range || typeof dataProxy.autofill !== "function") return;
+          const rows = (dataProxy.rows?._ ?? {}) as Record<
+            string,
+            XSpreadsheetData[number]["rows"][number]
+          >;
+          const targetRange = resolveDoubleClickFillRange(
+            rows,
+            dataProxy.selector.range,
+            dataProxy.rows?.len ?? 100,
+          );
+          if (!targetRange) return;
+          if (dataProxy.autofill(targetRange, "all")) {
+            sheetInternal.table?.render();
+            onSheetDirtyRef.current?.();
+          }
+        });
 
         // Re-key overlays safely whenever bottombar renames a sheet
         const rekeyOverlays = (oldName: string, newName: string) => {
@@ -924,11 +1077,27 @@ export const SpreadsheetGrid = memo(
 
         // Load initial data on mount only
         try {
-          const normalizedInitial = normalizeSpreadsheetData(initialDataRef.current);
+          const normalizedInitial = normalizeSpreadsheetData(
+            initialDataRef.current,
+            assetsRef.current,
+          );
           s.loadData(normalizedInitial);
           prevSheetNamesRef.current = normalizedInitial.map((sh) => sh.name);
-          setActiveSheetNameState(normalizedInitial[0]?.name || "Sheet1");
+          const initIdx = Math.max(
+            0,
+            Math.min(initialActiveSheetIndexRef.current, normalizedInitial.length - 1),
+          );
+          if (initIdx > 0) {
+            const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
+            items?.[initIdx]?.el?.click();
+          }
+          setActiveSheetNameState(
+            s.sheet?.data?.name || normalizedInitial[initIdx]?.name || "Sheet1",
+          );
           setOverlayDataProxy(s.sheet?.data ?? null);
+          void ensureWorkbookFontsLoaded(normalizedInitial, assetsRef.current).then(() => {
+            if (!cancelled) scheduleReRender();
+          });
         } catch (err) {
           console.error("Failed to load initial data in spreadsheet grid:", err);
         }
@@ -1796,6 +1965,13 @@ export const SpreadsheetGrid = memo(
           stopAutoScroll();
           uninstallFormulaHook();
           hooks?.setCellImageRenderer(null);
+          hooks?.setFonts?.(null);
+          hooks?.setOnFontSelect?.(null);
+          hooks?.setAutofillHandler?.(null);
+          hooks?.setOnCornerDoubleClick?.(null);
+          if (typeof document !== "undefined" && document.fonts) {
+            document.fonts.removeEventListener("loadingdone", handleFontsLoadingDone);
+          }
           imageCache.dispose();
           imageCacheRef.current = null;
           setOverlayPortalEl(null);

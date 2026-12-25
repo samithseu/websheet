@@ -9,6 +9,7 @@ import type {
   TextboxObject,
   WorkbookAssets,
 } from "../types/workbookAssets";
+import { FONT_CATALOG, ensureFontLoaded, formatCssFontFamily } from "../utils/fontRegistry";
 
 export interface SheetOverlayLayerProps {
   portalContainer: HTMLElement | null;
@@ -650,7 +651,9 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                         width: "100%",
                         height: "100%",
                         boxSizing: "border-box",
-                        fontFamily: "inherit",
+                        fontFamily: item.style.fontFamily
+                          ? formatCssFontFamily(item.style.fontFamily)
+                          : "inherit",
                         resize: "none",
                         padding: 6,
                         background: item.style.bgColor,
@@ -679,7 +682,9 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                         whiteSpace: "pre-wrap",
                         overflow: "hidden",
                         boxSizing: "border-box",
-                        fontFamily: "inherit",
+                        fontFamily: item.style.fontFamily
+                          ? formatCssFontFamily(item.style.fontFamily)
+                          : "inherit",
                       }}
                     >
                       {item.text}
@@ -795,6 +800,51 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                   <option value="left">Left</option>
                   <option value="center">Center</option>
                   <option value="right">Right</option>
+                </select>
+                <select
+                  aria-label="Textbox font"
+                  value={selectedItem.style.fontFamily ?? ""}
+                  onChange={(e) => {
+                    const nextFont = e.target.value || undefined;
+                    if (nextFont) {
+                      void ensureFontLoaded(nextFont);
+                    }
+                    updateItem(selectedItem.id, (cur) =>
+                      cur.kind === "textbox"
+                        ? {
+                            ...cur,
+                            style: {
+                              ...cur.style,
+                              fontFamily: nextFont,
+                            },
+                          }
+                        : cur,
+                    );
+                  }}
+                  className="h-6 max-w-[120px] rounded border border-edge bg-paper px-1 text-xs text-ink"
+                >
+                  <option value="">Default font</option>
+                  <optgroup label="Khmer Fonts">
+                    {FONT_CATALOG.filter((f) => f.group === "khmer").map((f) => (
+                      <option key={f.key} value={f.key}>
+                        {f.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="English Fonts">
+                    {FONT_CATALOG.filter((f) => f.group === "english").map((f) => (
+                      <option key={f.key} value={f.key}>
+                        {f.title}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="System Fonts">
+                    {FONT_CATALOG.filter((f) => f.group === "system").map((f) => (
+                      <option key={f.key} value={f.key}>
+                        {f.title}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </>
             )}

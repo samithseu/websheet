@@ -22,6 +22,7 @@ import {
   generatePrintPages,
   triggerIframePrint,
 } from "../utils/printRenderer";
+import { ensureWorkbookFontsLoaded } from "../utils/fontRegistry";
 
 interface PrintDialogProps {
   isOpen: boolean;
@@ -107,11 +108,12 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
     if (isOpen) {
       invokerRef.current = document.activeElement as HTMLElement | null;
       if (!dialog.open) dialog.showModal();
+      void ensureWorkbookFontsLoaded(data, assets);
     } else if (dialog.open) {
       dialog.close();
       invokerRef.current?.focus();
     }
-  }, [isOpen]);
+  }, [isOpen, data, assets]);
 
   const pages = useMemo(() => {
     return generatePrintPages(data, activeSheetIndex, selectedRange, config, assets, assetUrlMap);
@@ -135,7 +137,7 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
   };
 
   const handlePrint = () => {
-    triggerIframePrint(pages, config);
+    void triggerIframePrint(pages, config);
     onClose();
   };
 

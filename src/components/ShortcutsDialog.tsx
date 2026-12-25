@@ -15,6 +15,8 @@ const SHORTCUTS: ShortcutItem[] = [
   { key: "Ctrl / ⌘ + S", description: "Save spreadsheet as .xlsx" },
   { key: "Ctrl / ⌘ + O", description: "Open local spreadsheet file" },
   { key: "Ctrl / ⌘ + F", description: "Find & Replace across workbook" },
+  { key: "Ctrl / ⌘ + E", description: "Flash Fill pattern from adjacent column" },
+  { key: "Double-click fill handle", description: "Auto-Fill down to match adjacent column" },
   { key: "Ctrl / ⌘ + P", description: "Print sheet / Export to PDF" },
   { key: "Ctrl / ⌘ + Shift + T", description: "Restore most recently closed worksheet tab" },
   { key: "Ctrl / ⌘ + Z", description: "Undo last change" },

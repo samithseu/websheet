@@ -53,6 +53,7 @@ interface HeaderProps {
   onRequestClearSheet: () => void;
   onRequestDeleteSheet?: () => void;
   onOpenFindReplace: () => void;
+  onFlashFill?: () => void;
   onOpenFormulaGuide: () => void;
   onOpenPrivacyModal: () => void;
   onOpenShortcutsModal: () => void;
@@ -84,6 +85,7 @@ export const Header: React.FC<HeaderProps> = React.memo(function Header({
   onRequestClearSheet,
   onRequestDeleteSheet,
   onOpenFindReplace,
+  onFlashFill,
   onOpenFormulaGuide,
   onOpenPrivacyModal,
   onOpenShortcutsModal,
@@ -749,6 +751,23 @@ export const Header: React.FC<HeaderProps> = React.memo(function Header({
           </span>
           <kbd className="ui-code text-[10px]">Ctrl+F</kbd>
         </button>
+        {onFlashFill && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={(e) => {
+              closePopover(e);
+              onFlashFill();
+            }}
+            className="w-full px-2.5 py-1.5 text-left text-ink-soft hover:text-ink hover:bg-fill rounded-md flex items-center justify-between"
+          >
+            <span className="flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Flash Fill</span>
+            </span>
+            <kbd className="ui-code text-[10px]">Ctrl+E</kbd>
+          </button>
+        )}
         <div role="separator" className="my-1 border-t border-line" />
         <button
           type="button"
