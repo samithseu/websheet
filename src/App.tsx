@@ -28,7 +28,7 @@ const PrintDialog = lazy(() =>
 import {
   readSpreadsheetPackage,
   xSpreadsheetToWorkbook,
-  workbookToXlsxBlobWithAssets,
+  exportWorkbookToXlsx,
   workbookToCsvBlob,
   workbookToJsonBlob,
   workbookToHtmlBlob,
@@ -38,6 +38,8 @@ import {
 import type {
   ClosedSheetSnapshot,
   PersistedSessionSnapshot,
+  XlsxSaveMode,
+  XlsxSourcePackage,
   XSpreadsheetData,
 } from "./types/spreadsheet";
 import {
@@ -144,6 +146,8 @@ export function App() {
   const sessionRevisionRef = useRef(0);
   const inFlightRevisionRef = useRef(-1);
   const savedRevisionRef = useRef(-1);
+  const xlsxSourceRef = useRef<XlsxSourcePackage | undefined>(undefined);
+  const sheetStructureMutatedRef = useRef(false);
 
   // Stable refs for autosave / pagehide / keyboard shortcuts
   const stateRef = useRef({
@@ -236,6 +240,8 @@ export function App() {
         closedSheets: closed,
         savedAt: Date.now(),
         hadUnsavedChanges: hadUnsaved,
+        ...(xlsxSourceRef.current ? { xlsxSource: xlsxSourceRef.current } : {}),
+        ...(sheetStructureMutatedRef.current ? { sheetStructureMutated: true } : {}),
       };
       const res = await saveSessionSnapshot(snap);
       if (res.ok) {
@@ -351,6 +357,8 @@ export function App() {
         ? snap.activeSheetIndex
         : 0;
     activeSheetIndexRef.current = targetIdx;
+    xlsxSourceRef.current = snap.xlsxSource;
+    sheetStructureMutatedRef.current = Boolean(snap.sheetStructureMutated);
     const alreadyInEditor = stateRef.current.currentView === "editor";
     setSpreadsheetData(snap.sheets);
     setWorkbookAssets(snap.assets ?? createEmptyWorkbookAssets());
@@ -370,6 +378,10 @@ export function App() {
 
   const handleDiscardRecovery = useCallback(() => {
     setRecoverableSnapshot(null);
+    if (!stateRef.current.hasActiveSession) {
+      xlsxSourceRef.current = undefined;
+      sheetStructureMutatedRef.current = false;
+    }
     sessionRevisionRef.current += 1;
     savedRevisionRef.current = -1;
     inFlightRevisionRef.current = -1;
@@ -385,6 +397,7 @@ export function App() {
       (sh) => sh.name,
     );
     const resolvedName = resolveUniqueSheetName(snapshot.sheet.name, existingNames);
+    const insertIdx = Math.max(0, Math.min(snapshot.originalIndex, existingNames.length));
     const restoredSnapshot: ClosedSheetSnapshot = {
       ...snapshot,
       sheet: { ...snapshot.sheet, name: resolvedName },
@@ -392,11 +405,18 @@ export function App() {
     };
     const ok = gridRef.current?.restoreClosedSheet(restoredSnapshot);
     if (ok) {
+      if (resolvedName !== snapshot.sheet.name || insertIdx !== snapshot.originalIndex) {
+        sheetStructureMutatedRef.current = true;
+      }
       setClosedSheets(nextStack);
       scheduleAutosave();
       showToast(`Restored sheet "${resolvedName}"`);
     }
   }, [scheduleAutosave, showToast]);
+
+  const handleSheetAdded = useCallback(() => {
+    sheetStructureMutatedRef.current = true;
+  }, []);
 
   const handleSheetDeleted = useCallback(
     (snapshot: ClosedSheetSnapshot) => {
@@ -422,9 +442,11 @@ export function App() {
   const loadLocalFile = useCallback(
     async (file: File) => {
       try {
-        const { sheets, assets, warnings } = await readSpreadsheetPackage(file);
+        const { sheets, assets, warnings, xlsxSource } = await readSpreadsheetPackage(file);
         const alreadyInEditor = stateRef.current.currentView === "editor";
         activeSheetIndexRef.current = 0;
+        xlsxSourceRef.current = xlsxSource;
+        sheetStructureMutatedRef.current = false;
         setSpreadsheetData(sheets);
         setWorkbookAssets(assets);
         setClosedSheets([]);
@@ -562,9 +584,16 @@ export function App() {
         let blob: Blob;
         let ext: string;
         let mimeType: string;
+        let xlsxSaveMode: XlsxSaveMode | undefined;
+        const hadImportedSource = Boolean(xlsxSourceRef.current);
 
         if (format === "xlsx") {
-          blob = workbookToXlsxBlobWithAssets(currentData, prunedAssets);
+          const result = exportWorkbookToXlsx(currentData, prunedAssets, {
+            xlsxSource: xlsxSourceRef.current,
+            sheetStructureMutated: sheetStructureMutatedRef.current,
+          });
+          blob = result.blob;
+          xlsxSaveMode = result.mode;
           ext = ".xlsx";
           mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         } else {
@@ -609,7 +638,14 @@ export function App() {
             await writable.write(blob);
             await writable.close();
             dirtyRef.current = false;
-            showToast(`Saved "${targetName}" to your device`);
+            if (format === "xlsx" && hadImportedSource && xlsxSaveMode === "rebuild") {
+              showToast(
+                `Saved "${targetName}" using standard rebuild (some original Excel styling may simplify)`,
+                { tone: "warning", durationMs: 8000 },
+              );
+            } else {
+              showToast(`Saved "${targetName}" to your device`);
+            }
             return;
           } catch (pickerErr) {
             if (pickerErr instanceof Error && pickerErr.name === "AbortError") return;
@@ -618,7 +654,14 @@ export function App() {
 
         triggerBlobDownload(blob, targetName);
         dirtyRef.current = false;
-        showToast(`Saved "${targetName}" to your device`);
+        if (format === "xlsx" && hadImportedSource && xlsxSaveMode === "rebuild") {
+          showToast(
+            `Saved "${targetName}" using standard rebuild (some original Excel styling may simplify)`,
+            { tone: "warning", durationMs: 8000 },
+          );
+        } else {
+          showToast(`Saved "${targetName}" to your device`);
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to export";
         showToast(`Export error: ${msg}`, { tone: "warning" });
@@ -643,6 +686,8 @@ export function App() {
       const emptyAssets = createEmptyWorkbookAssets();
       const alreadyInEditor = stateRef.current.currentView === "editor";
       activeSheetIndexRef.current = 0;
+      xlsxSourceRef.current = undefined;
+      sheetStructureMutatedRef.current = false;
       setSpreadsheetData(sheets);
       setWorkbookAssets(emptyAssets);
       setClosedSheets([]);
@@ -777,6 +822,8 @@ export function App() {
       autosaveTimerRef.current = null;
     }
     activeSheetIndexRef.current = 0;
+    xlsxSourceRef.current = undefined;
+    sheetStructureMutatedRef.current = false;
     dirtyRef.current = false;
     sessionRevisionRef.current += 1;
     savedRevisionRef.current = -1;
@@ -1105,6 +1152,7 @@ export function App() {
               onAssetsChange={setWorkbookAssets}
               onDataChange={handleDataChange}
               onSheetDirty={scheduleAutosave}
+              onSheetAdded={handleSheetAdded}
               onSheetDeleted={handleSheetDeleted}
               onActiveSheetChange={(idx) => {
                 activeSheetIndexRef.current = idx;

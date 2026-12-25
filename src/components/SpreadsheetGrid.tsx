@@ -88,6 +88,7 @@ interface SpreadsheetGridProps {
   onAssetsChange?: (assets: WorkbookAssets) => void;
   onDataChange: (data: XSpreadsheetData) => void;
   onSheetDirty?: () => void;
+  onSheetAdded?: () => void;
   onSheetDeleted?: (snapshot: ClosedSheetSnapshot) => void;
   onActiveSheetChange?: (sheetIndex: number, sheetName: string) => void;
   onActiveCellChange: (coord: string, text: string, rowIndex: number, colIndex: number) => void;
@@ -115,6 +116,7 @@ export const SpreadsheetGrid = memo(
         onAssetsChange,
         onDataChange,
         onSheetDirty,
+        onSheetAdded,
         onSheetDeleted,
         onActiveSheetChange,
         onActiveCellChange,
@@ -172,6 +174,7 @@ export const SpreadsheetGrid = memo(
 
       const onDataChangeRef = useRef(onDataChange);
       const onSheetDirtyRef = useRef(onSheetDirty);
+      const onSheetAddedRef = useRef(onSheetAdded);
       const onSheetDeletedRef = useRef(onSheetDeleted);
       const onActiveSheetChangeRef = useRef(onActiveSheetChange);
       const onActiveCellChangeRef = useRef(onActiveCellChange);
@@ -214,6 +217,7 @@ export const SpreadsheetGrid = memo(
       useEffect(() => {
         onDataChangeRef.current = onDataChange;
         onSheetDirtyRef.current = onSheetDirty;
+        onSheetAddedRef.current = onSheetAdded;
         onSheetDeletedRef.current = onSheetDeleted;
         onActiveSheetChangeRef.current = onActiveSheetChange;
         onActiveCellChangeRef.current = onActiveCellChange;
@@ -865,6 +869,7 @@ export const SpreadsheetGrid = memo(
             prevSheetNamesRef.current = (s.datas || []).map((d) => d.name);
             getXSpreadsheetHooks()?.bumpDataVersion();
             syncActiveSheetName();
+            onSheetAddedRef.current?.();
             onSheetDirtyRef.current?.();
           };
 
