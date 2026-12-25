@@ -1,5 +1,11 @@
 import * as XLSX from "xlsx";
-import type { XSpreadsheetData, XSpreadsheetSheet } from "../types/spreadsheet";
+import {
+  ensureSheetDimensions,
+  type XSpreadsheetData,
+  type XSpreadsheetFont,
+  type XSpreadsheetSheet,
+  type XSpreadsheetStyle,
+} from "../types/spreadsheet";
 import {
   DEFAULT_TEXTBOX_STYLE,
   createEmptyWorkbookAssets,
@@ -12,6 +18,7 @@ import {
   type TextboxObject,
   type WorkbookAssets,
 } from "../types/workbookAssets";
+import { resolveFontAlias, sanitizeFontFamily } from "./fontRegistry";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per asset
 export const MAX_WORKBOOK_MEDIA_BYTES = 50 * 1024 * 1024; // 50 MB total workbook media
@@ -454,6 +461,129 @@ function registerMediaFromCfb(
   return id;
 }
 
+/**
+ * Returns true if any sheet in the workbook defines a custom cell font
+ * (name, size, bold, or italic) in its styles array.
+ */
+export function hasCustomCellFonts(sheets: XSpreadsheetData): boolean {
+  for (const sheet of sheets) {
+    if (!Array.isArray(sheet.styles) || sheet.styles.length === 0) continue;
+    for (const style of sheet.styles) {
+      const f = style?.font;
+      if (f && (f.name || f.size || f.bold || f.italic)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isThemeFontToken(name: string | null | undefined): boolean {
+  if (!name) return true;
+  const trimmed = name.trim();
+  return !trimmed || trimmed.startsWith("+");
+}
+
+function parseBoolTag(parent: Element, tagName: string): boolean | undefined {
+  const el = firstChildLocal(parent, tagName);
+  if (!el) return undefined;
+  const val = el.getAttribute("val");
+  if (val === "0" || val === "false") return false;
+  return true;
+}
+
+function containsKhmerText(text: string): boolean {
+  return /[\u1780-\u17FF\u19E0-\u19FF]/.test(text);
+}
+
+function parseStylesFontLookup(stylesXml: string): XSpreadsheetFont[] {
+  const doc = parseXml(stylesXml);
+  if (!doc) return [];
+  const fontsEl = getByLocalName(doc, "fonts")[0];
+  const cellXfsEl = getByLocalName(doc, "cellXfs")[0];
+  if (!fontsEl || !cellXfsEl) return [];
+
+  const fonts: XSpreadsheetFont[] = getByLocalName(fontsEl, "font").map((fontEl) => {
+    const out: XSpreadsheetFont = {};
+    const nameEl = firstChildLocal(fontEl, "name");
+    const rawName = nameEl?.getAttribute("val");
+    if (rawName && !isThemeFontToken(rawName)) {
+      const resolved = resolveFontAlias(rawName);
+      if (resolved) out.name = resolved;
+    }
+    const szEl = firstChildLocal(fontEl, "sz");
+    if (szEl) {
+      const n = Number(szEl.getAttribute("val"));
+      if (Number.isFinite(n) && n > 0) out.size = n;
+    }
+    const bold = parseBoolTag(fontEl, "b");
+    if (bold) out.bold = true;
+    const italic = parseBoolTag(fontEl, "i");
+    if (italic) out.italic = true;
+    return out;
+  });
+
+  const xfs: XSpreadsheetFont[] = [];
+  for (const xfEl of getByLocalName(cellXfsEl, "xf")) {
+    const fontId = parseInt(xfEl.getAttribute("fontId") ?? "0", 10);
+    if (!Number.isFinite(fontId) || fontId <= 0 || fontId >= fonts.length) {
+      xfs.push({});
+      continue;
+    }
+    xfs.push(fonts[fontId]);
+  }
+  return xfs;
+}
+
+function isCustomFontObj(f: XSpreadsheetFont | undefined): boolean {
+  return Boolean(f && (f.name || f.size || f.bold || f.italic));
+}
+
+function fontStyleKey(f: XSpreadsheetFont): string {
+  return `${f.name ?? ""}|${f.size ?? ""}|${f.bold ? 1 : 0}|${f.italic ? 1 : 0}`;
+}
+
+function extractDrawingAnchors(drawingDoc: Document): Element[] {
+  const root = drawingDoc.documentElement;
+  if (!root) return [];
+  const anchors: Element[] = [];
+  const isAnchorTag = (el: Element): boolean => {
+    const ln = el.localName || el.tagName.split(":").pop() || "";
+    return ln === "twoCellAnchor" || ln === "oneCellAnchor" || ln === "absoluteAnchor";
+  };
+  for (let i = 0; i < root.children.length; i++) {
+    const child = root.children[i];
+    const ln = child.localName || child.tagName.split(":").pop() || "";
+    if (isAnchorTag(child)) {
+      anchors.push(child);
+    } else if (ln === "AlternateContent") {
+      // Unwrap ONLY <mc:Choice> (if it holds a valid anchor), else <mc:Fallback> — never both
+      const choice = firstChildLocal(child, "Choice");
+      const choiceAnchors: Element[] = [];
+      if (choice) {
+        for (let j = 0; j < choice.children.length; j++) {
+          if (isAnchorTag(choice.children[j])) choiceAnchors.push(choice.children[j]);
+        }
+      }
+      if (choiceAnchors.length > 0) {
+        anchors.push(...choiceAnchors);
+      } else {
+        const fallback = firstChildLocal(child, "Fallback");
+        if (fallback) {
+          for (let j = 0; j < fallback.children.length; j++) {
+            if (isAnchorTag(fallback.children[j])) anchors.push(fallback.children[j]);
+          }
+        }
+      }
+    }
+  }
+  return anchors;
+}
+
+const STREAM_CELL_TAG_RE = /<c(?=\s)([^>]*?)(\/?>)/g;
+const STREAM_ATTR_R_RE = /\br="([A-Za-z]+\d+)"/;
+const STREAM_ATTR_S_RE = /\bs="(\d+)"/;
+
 // ============================================================================
 // Import from OOXML `.xlsx`
 // ============================================================================
@@ -474,6 +604,11 @@ export async function extractAssetsFromXlsxBuffer(
   } catch {
     return { sheets, assets, warnings };
   }
+
+  // 0. Parse /xl/styles.xml for cell font names/sizes/bold/italic
+  const stylesXmlText = readCfbText(cfb, "/xl/styles.xml");
+  const xfFonts = stylesXmlText ? parseStylesFontLookup(stylesXmlText) : [];
+  const hasAnyXfFont = xfFonts.some(isCustomFontObj);
 
   // 1. Resolve sheetName -> sheetXmlPath via /xl/workbook.xml + /xl/_rels/workbook.xml.rels
   const sheetPathByName = new Map<string, string>();
@@ -606,36 +741,78 @@ export async function extractAssetsFromXlsxBuffer(
       return nextRows[r].cells;
     };
 
-    // 4a. Excel 365 vm attribute on <c> nodes
-    if (vmToAssetId.size > 0) {
-      const sheetXml = readCfbText(cfb, sheetXmlPath);
-      if (sheetXml && sheetXml.includes("vm=")) {
-        const sheetDoc = parseXml(sheetXml);
-        if (sheetDoc) {
-          for (const cEl of getByLocalName(sheetDoc, "c")) {
-            const vmAttr = cEl.getAttribute("vm");
-            const ref = cEl.getAttribute("r");
-            if (!vmAttr || !ref) continue;
-            const vmNum = parseInt(vmAttr, 10);
-            const assetId = vmToAssetId.get(vmNum);
-            if (!assetId) continue;
-            try {
-              const { r, c } = XLSX.utils.decode_cell(ref);
-              const nextCells = ensureCellRow(r);
-              nextCells[c] = {
-                ...(nextCells[c] || {}),
-                text: "",
-                value: "",
-                formula: undefined,
-                image: {
-                  assetId,
-                  fit: "contain",
-                  altText: assets.media[assetId]?.altText,
-                },
-              };
-            } catch {
-              // ignore invalid ref
-            }
+    const sheetXml = readCfbText(cfb, sheetXmlPath);
+
+    // 4a. Streaming scan for Excel 365 vm attribute & custom cell font style index
+    let nextStyles: XSpreadsheetStyle[] | null = null;
+    const styleKeyToIdx = new Map<string, number>();
+    if (sheet.styles && sheet.styles.length > 0) {
+      sheet.styles.forEach((st, idx) => {
+        if (st?.font && isCustomFontObj(st.font)) {
+          styleKeyToIdx.set(fontStyleKey(st.font), idx);
+        }
+      });
+    }
+
+    if (hasAnyXfFont && sheetXml && sheetXml.includes('s="')) {
+      STREAM_CELL_TAG_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = STREAM_CELL_TAG_RE.exec(sheetXml)) !== null) {
+        const rawAttrs = m[1];
+        const sMatch = STREAM_ATTR_S_RE.exec(rawAttrs);
+        if (!sMatch) continue;
+        const xfIdx = parseInt(sMatch[1], 10);
+        const font = xfFonts[xfIdx];
+        if (!isCustomFontObj(font)) continue;
+        const rMatch = STREAM_ATTR_R_RE.exec(rawAttrs);
+        if (!rMatch) continue;
+        try {
+          const { r, c } = XLSX.utils.decode_cell(rMatch[1]);
+          const existingRow = (mutatedSheet ? nextRows : sheet.rows)?.[r];
+          const existingCell = existingRow?.cells?.[c];
+          if (!existingCell) continue; // skip unpopulated blank styled cells
+          const key = fontStyleKey(font);
+          let styleIdx = styleKeyToIdx.get(key);
+          if (styleIdx === undefined) {
+            if (!nextStyles) nextStyles = sheet.styles ? [...sheet.styles] : [];
+            styleIdx = nextStyles.length;
+            nextStyles.push({ font: { ...font } });
+            styleKeyToIdx.set(key, styleIdx);
+          }
+          const nextCells = ensureCellRow(r);
+          nextCells[c] = { ...nextCells[c], style: styleIdx };
+        } catch {
+          // ignore invalid ref
+        }
+      }
+    }
+
+    if (vmToAssetId.size > 0 && sheetXml && sheetXml.includes("vm=")) {
+      const sheetDoc = parseXml(sheetXml);
+      if (sheetDoc) {
+        for (const cEl of getByLocalName(sheetDoc, "c")) {
+          const vmAttr = cEl.getAttribute("vm");
+          const ref = cEl.getAttribute("r");
+          if (!vmAttr || !ref) continue;
+          const vmNum = parseInt(vmAttr, 10);
+          const assetId = vmToAssetId.get(vmNum);
+          if (!assetId) continue;
+          try {
+            const { r, c } = XLSX.utils.decode_cell(ref);
+            const nextCells = ensureCellRow(r);
+            nextCells[c] = {
+              ...(nextCells[c] || {}),
+              text: "",
+              value: "",
+              formula: undefined,
+              image: {
+                assetId,
+                fit: "contain",
+                altText: assets.media[assetId]?.altText,
+              },
+            };
+          } catch {
+            // ignore invalid ref
           }
         }
       }
@@ -693,15 +870,24 @@ export async function extractAssetsFromXlsxBuffer(
       const drawingFile = drawingPath.slice(drawingPath.lastIndexOf("/") + 1);
       const drawingRels = parseRelsMap(cfb, `${drawingDir}/_rels/${drawingFile}.rels`);
 
-      const anchors = [
-        ...getByLocalName(drawingDoc, "twoCellAnchor"),
-        ...getByLocalName(drawingDoc, "oneCellAnchor"),
-      ];
+      const anchors = extractDrawingAnchors(drawingDoc);
 
       anchors.forEach((anchor, aIdx) => {
-        const fromEl = firstChildLocal(anchor, "from");
-        if (!fromEl) return;
-        const from = parseAnchorPoint(fromEl);
+        const anchorTag = anchor.localName || anchor.tagName.split(":").pop() || "";
+        let from: AnchorPoint;
+        if (anchorTag === "absoluteAnchor") {
+          const posEl = firstChildLocal(anchor, "pos");
+          from = {
+            col: 0,
+            row: 0,
+            colOffPx: emuToPx(posEl?.getAttribute("x")),
+            rowOffPx: emuToPx(posEl?.getAttribute("y")),
+          };
+        } else {
+          const fromEl = firstChildLocal(anchor, "from");
+          if (!fromEl) return;
+          from = parseAnchorPoint(fromEl);
+        }
 
         let widthPx = 180;
         let heightPx = 120;
@@ -774,6 +960,26 @@ export async function extractAssetsFromXlsxBuffer(
           const lnFill = lnEl ? firstChildLocal(lnEl, "solidFill") : null;
           const lnColor = lnFill ? firstChildLocal(lnFill, "srgbClr")?.getAttribute("val") : null;
 
+          // Extract textbox font family (<a:cs> preferred for Khmer text/aliases, ignore +mn-/+mj-)
+          let tbFontFamily: string | undefined;
+          const rPr = getByLocalName(txBody, "rPr")[0] ?? getByLocalName(txBody, "defRPr")[0];
+          if (rPr) {
+            const csType = firstChildLocal(rPr, "cs")?.getAttribute("typeface");
+            const latinType = firstChildLocal(rPr, "latin")?.getAttribute("typeface");
+            const validCs = csType && !isThemeFontToken(csType) ? csType : null;
+            const validLatin = latinType && !isThemeFontToken(latinType) ? latinType : null;
+            const chosen =
+              containsKhmerText(text) && validCs
+                ? validCs
+                : validCs && /khmer/i.test(validCs)
+                  ? validCs
+                  : (validLatin ?? validCs);
+            if (chosen) {
+              const resolved = resolveFontAlias(chosen);
+              if (resolved) tbFontFamily = resolved;
+            }
+          }
+
           const boxObj: TextboxObject = {
             id: `ov_tb_${sheetIdx}_${aIdx}_${overlays.length}`,
             kind: "textbox",
@@ -786,6 +992,7 @@ export async function extractAssetsFromXlsxBuffer(
               ...DEFAULT_TEXTBOX_STYLE,
               bgColor: srgb ? `#${srgb}` : DEFAULT_TEXTBOX_STYLE.bgColor,
               borderColor: lnColor ? `#${lnColor}` : DEFAULT_TEXTBOX_STYLE.borderColor,
+              ...(tbFontFamily ? { fontFamily: tbFontFamily } : {}),
             },
             zIndex: overlays.length + 1,
           };
@@ -798,10 +1005,18 @@ export async function extractAssetsFromXlsxBuffer(
       assets.overlaysBySheet[sheetName] = overlays;
     }
 
-    return mutatedSheet ? { ...sheet, rows: nextRows } : sheet;
+    if (mutatedSheet || nextStyles) {
+      return {
+        ...sheet,
+        ...(mutatedSheet ? { rows: nextRows } : {}),
+        ...(nextStyles ? { styles: nextStyles } : {}),
+      };
+    }
+    return sheet;
   });
 
-  return { sheets: nextSheets, assets, warnings };
+  const expandedSheets = ensureSheetDimensions(nextSheets, assets);
+  return { sheets: expandedSheets, assets, warnings };
 }
 
 // ============================================================================
@@ -836,11 +1051,15 @@ function buildDrawingXml(
       const bold = item.style.fontWeight >= 600 ? ` b="1"` : "";
       const alignMap: Record<string, string> = { left: "l", center: "ctr", right: "r" };
       const algn = alignMap[item.style.textAlign] || "l";
+      const safeFont = item.style.fontFamily ? sanitizeFontFamily(item.style.fontFamily) : "";
+      const fontRunXml = safeFont
+        ? `<a:latin typeface="${escapeXml(safeFont)}"/><a:cs typeface="${escapeXml(safeFont)}"/>`
+        : "";
       const paragraphs = item.text
         .split("\n")
         .map(
           (line) =>
-            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${fontSz}"${bold}><a:solidFill><a:srgbClr val="${textHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`,
+            `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US" sz="${fontSz}"${bold}><a:solidFill><a:srgbClr val="${textHex}"/></a:solidFill>${fontRunXml}</a:rPr><a:t>${escapeXml(line)}</a:t></a:r></a:p>`,
         )
         .join("");
 
@@ -949,13 +1168,14 @@ function patchSheetCellVms(xml: string, vmByCellRef: ReadonlyMap<string, number>
         },
       );
 
-      const newRowsXml: string[] = [];
+      const newRowsXml: Array<{ rowNum: number; xml: string }> = [];
       for (const [rowNum, cellsToInsert] of missingByRow.entries()) {
         if (patchedRows.has(rowNum)) continue;
-        newRowsXml.push(`<row r="${rowNum}">${cellsToInsert.join("")}</row>`);
+        newRowsXml.push({ rowNum, xml: `<row r="${rowNum}">${cellsToInsert.join("")}</row>` });
       }
       if (newRowsXml.length > 0) {
-        out = out.replace("</sheetData>", `${newRowsXml.join("")}</sheetData>`);
+        newRowsXml.sort((a, b) => a.rowNum - b.rowNum);
+        out = out.replace("</sheetData>", `${newRowsXml.map((r) => r.xml).join("")}</sheetData>`);
       }
     }
   }
@@ -986,12 +1206,96 @@ function patchContentTypes(
   return out;
 }
 
+function appendCellFontStyles(
+  existingStylesXml: string | null,
+  fonts: ReadonlyArray<XSpreadsheetFont>,
+): { stylesXml: string; fontToXfIdx: Map<string, number>; created: boolean } {
+  let xml = existingStylesXml;
+  let created = false;
+  if (!xml) {
+    created = true;
+    xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>`;
+  }
+
+  const fontMatch = /<fonts([^>]*)>([\s\S]*?)<\/fonts>/.exec(xml);
+  const xfMatch = /<cellXfs([^>]*)>([\s\S]*?)<\/cellXfs>/.exec(xml);
+  const fontToXfIdx = new Map<string, number>();
+  if (!fontMatch || !xfMatch) {
+    return { stylesXml: xml, fontToXfIdx, created };
+  }
+
+  const existingFontCount = parseInt(/\bcount="(\d+)"/.exec(fontMatch[1])?.[1] ?? "0", 10);
+  const existingXfCount = parseInt(/\bcount="(\d+)"/.exec(xfMatch[1])?.[1] ?? "0", 10);
+
+  const newFontsXml: string[] = [];
+  const newXfsXml: string[] = [];
+  let nextFontId = existingFontCount;
+  let nextXfIdx = existingXfCount;
+
+  for (const f of fonts) {
+    const key = fontStyleKey(f);
+    if (fontToXfIdx.has(key)) continue;
+    const safeName = f.name ? sanitizeFontFamily(f.name) : "";
+    const parts: string[] = [];
+    if (f.bold) parts.push("<b/>");
+    if (f.italic) parts.push("<i/>");
+    parts.push(`<sz val="${f.size && f.size > 0 ? f.size : 11}"/>`);
+    parts.push(`<name val="${escapeXml(safeName || "Calibri")}"/>`);
+    newFontsXml.push(`<font>${parts.join("")}</font>`);
+    newXfsXml.push(
+      `<xf numFmtId="0" fontId="${nextFontId}" fillId="0" borderId="0" xfId="0" applyFont="1"/>`,
+    );
+    fontToXfIdx.set(key, nextXfIdx);
+    nextFontId++;
+    nextXfIdx++;
+  }
+
+  if (newFontsXml.length > 0) {
+    xml = xml.replace(/<fonts([^>]*)>([\s\S]*?)<\/fonts>/, (_m, attrs: string, inner: string) => {
+      const nextAttrs = /\bcount="\d+"/.test(attrs)
+        ? attrs.replace(/\bcount="\d+"/, `count="${nextFontId}"`)
+        : `${attrs} count="${nextFontId}"`;
+      return `<fonts${nextAttrs}>${inner}${newFontsXml.join("")}</fonts>`;
+    });
+    xml = xml.replace(
+      /<cellXfs([^>]*)>([\s\S]*?)<\/cellXfs>/,
+      (_m, attrs: string, inner: string) => {
+        const nextAttrs = /\bcount="\d+"/.test(attrs)
+          ? attrs.replace(/\bcount="\d+"/, `count="${nextXfIdx}"`)
+          : `${attrs} count="${nextXfIdx}"`;
+        return `<cellXfs${nextAttrs}>${inner}${newXfsXml.join("")}</cellXfs>`;
+      },
+    );
+  }
+
+  return { stylesXml: xml, fontToXfIdx, created };
+}
+
+function patchSheetCellStyles(xml: string, styleByCellRef: ReadonlyMap<string, number>): string {
+  if (styleByCellRef.size === 0) return xml;
+  CELL_OPEN_TAG_RE.lastIndex = 0;
+  return xml.replace(CELL_OPEN_TAG_RE, (match, rawAttrs: string, ending: string) => {
+    const refMatch = CELL_REF_ATTR_RE.exec(rawAttrs);
+    if (!refMatch) return match;
+    const xfIdx = styleByCellRef.get(refMatch[1]);
+    if (xfIdx === undefined) return match;
+    let attrs = rawAttrs.trimEnd();
+    if (/\bs="[^"]*"/.test(attrs)) {
+      attrs = attrs.replace(/\bs="[^"]*"/, `s="${xfIdx}"`);
+    } else {
+      attrs += ` s="${xfIdx}"`;
+    }
+    return `<c${attrs}${ending}`;
+  });
+}
+
 export function injectAssetsIntoXlsxBuffer(
   xlsxBytes: Uint8Array,
   sheets: XSpreadsheetData,
   assets: WorkbookAssets,
 ): Uint8Array {
   const hasOverlays = Object.values(assets.overlaysBySheet).some((list) => list.length > 0);
+  const hasFonts = hasCustomCellFonts(sheets);
   const inCellEntries: Array<{ sheetIdx: number; row: number; col: number; assetId: string }> = [];
 
   sheets.forEach((sheet, sheetIdx) => {
@@ -1011,7 +1315,7 @@ export function injectAssetsIntoXlsxBuffer(
     }
   });
 
-  if (!hasOverlays && inCellEntries.length === 0) {
+  if (!hasOverlays && inCellEntries.length === 0 && !hasFonts) {
     return xlsxBytes;
   }
 
@@ -1140,10 +1444,7 @@ export function injectAssetsIntoXlsxBuffer(
     const rvData = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rvData xmlns="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata" count="${richMediaOrder.length}">${richMediaOrder.map((_, i) => `<rv s="0"><v>${i}</v></rv>`).join("")}</rvData>`;
 
     const bkXml = inCellEntries
-      .map((entry) => {
-        const idx = assetIdToLocalIdx.get(entry.assetId) ?? 0;
-        return `<bk><rc t="1" v="0"/></bk>`.replace('v="0"', `v="${idx}"`);
-      })
+      .map((_entry, bkIdx) => `<bk><rc t="1" v="${bkIdx}"/></bk>`)
       .join("");
     const metadataXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xlrd="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata"><metadataTypes count="1"><metadataType name="XLRICHVALUE" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1"/></metadataTypes><futureMetadata name="XLRICHVALUE" count="${inCellEntries.length}">${inCellEntries.map((entry) => `<bk><extLst><ext uri="{3E2802C4-A4D2-4D8B-9148-E3BE6C30E623}"><xlrd:rvb i="${assetIdToLocalIdx.get(entry.assetId) ?? 0}"/></ext></extLst></bk>`).join("")}</futureMetadata><valueMetadata count="${inCellEntries.length}">${bkXml}</valueMetadata></metadata>`;
 
@@ -1225,6 +1526,81 @@ export function injectAssetsIntoXlsxBuffer(
       }
       const patchedXml = patchSheetCellVms(sheetXml, vmByCellRef);
       XLSX.CFB.utils.cfb_add(cfb, sheetPath, encoder.encode(patchedXml));
+    }
+  }
+
+  // 2b. Inject custom cell fonts into /xl/styles.xml and patch <c s="..."/>
+  if (hasFonts) {
+    const uniqueFonts: XSpreadsheetFont[] = [];
+    const seenFontKeys = new Set<string>();
+    const cellStyleKeysBySheet = new Map<number, Map<string, string>>();
+
+    sheets.forEach((sheet, sheetIdx) => {
+      if (!Array.isArray(sheet.styles) || sheet.styles.length === 0) return;
+      const map = new Map<string, string>();
+      for (const rKey of Object.keys(sheet.rows || {})) {
+        const r = parseInt(rKey, 10);
+        if (Number.isNaN(r)) continue;
+        const row = sheet.rows[r];
+        if (!row?.cells) continue;
+        for (const cKey of Object.keys(row.cells)) {
+          const c = parseInt(cKey, 10);
+          if (Number.isNaN(c)) continue;
+          const cell = row.cells[c];
+          if (cell?.style === undefined) continue;
+          const st = sheet.styles[cell.style];
+          if (!st?.font || !isCustomFontObj(st.font)) continue;
+          const fKey = fontStyleKey(st.font);
+          if (!seenFontKeys.has(fKey)) {
+            seenFontKeys.add(fKey);
+            uniqueFonts.push(st.font);
+          }
+          map.set(XLSX.utils.encode_cell({ r, c }), fKey);
+        }
+      }
+      if (map.size > 0) cellStyleKeysBySheet.set(sheetIdx, map);
+    });
+
+    if (uniqueFonts.length > 0) {
+      const existingStyles = readCfbText(cfb, "/xl/styles.xml");
+      const { stylesXml, fontToXfIdx, created } = appendCellFontStyles(existingStyles, uniqueFonts);
+      XLSX.CFB.utils.cfb_add(cfb, "/xl/styles.xml", encoder.encode(stylesXml));
+      if (created) {
+        const wbRelsRaw = readCfbText(cfb, "/xl/_rels/workbook.xml.rels");
+        if (!wbRelsRaw?.includes("styles.xml")) {
+          XLSX.CFB.utils.cfb_add(
+            cfb,
+            "/xl/_rels/workbook.xml.rels",
+            encoder.encode(
+              appendRelsEntries(wbRelsRaw, [
+                `<Relationship Id="rIdStylesWs" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`,
+              ]),
+            ),
+          );
+        }
+        overrides.push({
+          partName: "/xl/styles.xml",
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
+        });
+      }
+
+      for (const [sIdx, refToKey] of cellStyleKeysBySheet.entries()) {
+        const sheetPath = sheetPaths[sIdx];
+        const sheetXml = readCfbText(cfb, sheetPath);
+        if (!sheetXml) continue;
+        const styleByCellRef = new Map<string, number>();
+        for (const [ref, fKey] of refToKey.entries()) {
+          const xfIdx = fontToXfIdx.get(fKey);
+          if (xfIdx !== undefined) styleByCellRef.set(ref, xfIdx);
+        }
+        if (styleByCellRef.size > 0) {
+          XLSX.CFB.utils.cfb_add(
+            cfb,
+            sheetPath,
+            encoder.encode(patchSheetCellStyles(sheetXml, styleByCellRef)),
+          );
+        }
+      }
     }
   }
 

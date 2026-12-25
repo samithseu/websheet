@@ -1,10 +1,11 @@
 import * as XLSX from "xlsx";
-import type {
-  XSpreadsheetCell,
-  XSpreadsheetCol,
-  XSpreadsheetData,
-  XSpreadsheetRow,
-  XSpreadsheetSheet,
+import {
+  ensureSheetDimensions,
+  type XSpreadsheetCell,
+  type XSpreadsheetCol,
+  type XSpreadsheetData,
+  type XSpreadsheetRow,
+  type XSpreadsheetSheet,
 } from "../types/spreadsheet";
 
 export type {
@@ -121,11 +122,15 @@ export function isFormulaAwaitingOperand(formula: string): boolean {
  * Ensures two-way synchronization between `sheet.merges` and `cell.merge`
  * for proper canvas box rendering in x-data-spreadsheet and reliable SheetJS exports.
  */
-export function normalizeSpreadsheetData(data: XSpreadsheetData): XSpreadsheetData {
+export function normalizeSpreadsheetData(
+  data: XSpreadsheetData,
+  assets?: WorkbookAssets,
+): XSpreadsheetData {
   if (!data || !Array.isArray(data)) return data;
-  return data.map((sheet) => {
+  const normalized = data.map((sheet) => {
     const merges = new Set<string>(sheet.merges || []);
     const rows = { ...(sheet.rows || {}) };
+    const cols = sheet.cols ? { ...sheet.cols } : { len: 26 };
     const clonedRows = new Set<number>();
 
     const ensureClonedRow = (r: number) => {
@@ -203,8 +208,10 @@ export function normalizeSpreadsheetData(data: XSpreadsheetData): XSpreadsheetDa
       ...sheet,
       merges: Array.from(merges),
       rows,
+      cols,
     };
   });
+  return ensureSheetDimensions(normalized, assets);
 }
 
 /**
@@ -234,6 +241,8 @@ export function workbookToXSpreadsheet(
 
     // If no ref, sheet is empty
     if (!ws["!ref"]) {
+      sheet.rows.len = 100;
+      if (sheet.cols) sheet.cols.len = 26;
       out.push(sheet);
       return;
     }
@@ -336,18 +345,27 @@ export function workbookToXSpreadsheet(
     }
 
     // Handle merged cells
+    let maxMergeR = effectiveMaxR;
+    let maxMergeC = effectiveMaxC;
     if (ws["!merges"] && Array.isArray(ws["!merges"])) {
       ws["!merges"].forEach((m) => {
         const mergeStr = typeof m === "string" ? m : XLSX.utils.encode_range(m);
         if (!sheet.merges) sheet.merges = [];
         sheet.merges.push(mergeStr);
+        try {
+          const decoded = typeof m === "string" ? XLSX.utils.decode_range(m) : m;
+          if (decoded.e.r > maxMergeR) maxMergeR = decoded.e.r;
+          if (decoded.e.c > maxMergeC) maxMergeC = decoded.e.c;
+        } catch {
+          // ignore
+        }
       });
     }
 
-    // Set row length to at least the max row
-    sheet.rows.len = Math.max(100, effectiveMaxR + 20);
+    // Set row and column lengths to cover all cells and merges
+    sheet.rows.len = Math.max(100, maxMergeR + 20);
     if (sheet.cols) {
-      sheet.cols.len = Math.max(26, effectiveMaxC + 10);
+      sheet.cols.len = Math.max(26, maxMergeC + 10);
     }
 
     out.push(sheet);
@@ -593,7 +611,7 @@ export async function readSpreadsheetPackage(file: File | Blob): Promise<{
     wb,
     baseSheets,
   );
-  return { sheets: normalizeSpreadsheetData(sheets), assets, warnings };
+  return { sheets: normalizeSpreadsheetData(sheets, assets), assets, warnings };
 }
 
 /**

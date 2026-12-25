@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import type { XSpreadsheetCell, XSpreadsheetData } from "../types/spreadsheet";
+import { formatCanvasFontFamily } from "./fontRegistry";
 import {
   adaptSheetsToFormulaSources,
   evaluateWorkbookFormula,
@@ -252,12 +253,12 @@ function getCellFontStyle(
   ) as { font?: { name?: string; size?: number; bold?: boolean; italic?: boolean } } | null;
 
   const fontObj = style?.font || {};
-  const fontName = fontObj.name || "Arial";
+  const fontFamily = formatCanvasFontFamily(fontObj.name);
   const fontSizePt = fontObj.size || 10;
   const fontSizePx = getFontSizePx(fontSizePt);
   const isBold = Boolean(fontObj.bold);
   const isItalic = Boolean(fontObj.italic);
-  const fontStr = `${isItalic ? "italic " : ""}${isBold ? "bold " : ""}${fontSizePx}px ${fontName}, sans-serif`;
+  const fontStr = `${isItalic ? "italic " : ""}${isBold ? "bold " : ""}${fontSizePx}px ${fontFamily}`;
 
   if (styleIdx !== undefined && fontCache) {
     fontCache.set(styleIdx, fontStr);

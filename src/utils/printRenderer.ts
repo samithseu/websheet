@@ -1,6 +1,12 @@
 import * as XLSX from "xlsx";
-import type { XSpreadsheetCell, XSpreadsheetData, XSpreadsheetSheet } from "../types/spreadsheet";
+import type {
+  XSpreadsheetCell,
+  XSpreadsheetData,
+  XSpreadsheetSheet,
+  XSpreadsheetStyle,
+} from "../types/spreadsheet";
 import type { WorkbookAssets } from "../types/workbookAssets";
+import { collectWorkbookFontNames, ensureFontLoaded, formatCssFontFamily } from "./fontRegistry";
 import {
   adaptSheetsToFormulaSources,
   evaluateWorkbookFormula,
@@ -114,6 +120,7 @@ export interface RenderedPrintPage {
   widthPx: number;
   heightPx: number;
   paddingPx: number;
+  fontFamilies?: string[];
 }
 
 const DEFAULT_ROW_HEIGHT = 26;
@@ -211,24 +218,8 @@ export function getEvaluatedCellText(
   return rawText;
 }
 
-interface CellStyleLike {
-  border?: {
-    top?: [string, string];
-    bottom?: [string, string];
-    left?: [string, string];
-    right?: [string, string];
-  };
-  bgcolor?: string;
-  color?: string;
-  align?: string;
-  valign?: string;
-  font?: { name?: string; size?: number; bold?: boolean; italic?: boolean };
-  underline?: boolean;
-  strike?: boolean;
-}
-
 function buildCellStyleString(
-  style: CellStyleLike | null,
+  style: XSpreadsheetStyle | null,
   showGridlines: boolean,
   isHeaderRow: boolean,
 ): string {
@@ -243,7 +234,12 @@ function buildCellStyleString(
   ];
 
   if (style?.border) {
-    const b = style.border;
+    const b = style.border as {
+      top?: [string, string];
+      bottom?: [string, string];
+      left?: [string, string];
+      right?: [string, string];
+    };
     if (b.top) styles.push(`border-top: ${b.top[0] || "1px"} solid ${b.top[1] || "#cbd5e1"}`);
     if (b.bottom)
       styles.push(`border-bottom: ${b.bottom[0] || "1px"} solid ${b.bottom[1] || "#cbd5e1"}`);
@@ -271,7 +267,7 @@ function buildCellStyleString(
 
   if (style?.font) {
     const f = style.font;
-    if (f.name) styles.push(`font-family: ${f.name}, system-ui, sans-serif`);
+    if (f.name) styles.push(`font-family: ${escapeHtml(formatCssFontFamily(f.name))}`);
     if (f.size) styles.push(`font-size: ${f.size}pt`);
     if (f.bold) styles.push("font-weight: 700");
     if (f.italic) styles.push("font-style: italic");
@@ -366,10 +362,11 @@ export function generatePrintPages(
   }
 
   const allPages: RenderedPrintPage[] = [];
+  const workbookFontFamilies = collectWorkbookFontNames(data, assets);
 
   targetSheets.forEach(({ sheet, sheetIndex, range }) => {
     const { sri, sci, eri, eci } = range;
-    const styles = (sheet.styles || []) as CellStyleLike[];
+    const styles = (sheet.styles || []) as XSpreadsheetStyle[];
 
     const colWidths: number[] = [];
     const colOffsets: number[] = [0];
@@ -590,7 +587,10 @@ export function generatePrintPages(
           overlaysHtml += `<img src="${escapeHtml(url)}" alt="${escapeHtml(ov.altText)}" style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;object-fit:contain;z-index:${ov.zIndex};" />`;
         } else {
           const s = ov.style;
-          overlaysHtml += `<div style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;background:${escapeHtml(s.bgColor)};border:${s.borderWidth}px solid ${escapeHtml(s.borderColor)};color:${escapeHtml(s.textColor)};font-size:${s.fontSizePx * scale}px;font-weight:${s.fontWeight};text-align:${s.textAlign};border-radius:${s.borderRadiusPx * scale}px;padding:${6 * scale}px;white-space:pre-wrap;overflow:hidden;box-sizing:border-box;z-index:${ov.zIndex};">${escapeHtml(ov.text)}</div>`;
+          const tbFontCss = s.fontFamily
+            ? `font-family:${escapeHtml(formatCssFontFamily(s.fontFamily))};`
+            : "";
+          overlaysHtml += `<div style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;background:${escapeHtml(s.bgColor)};border:${s.borderWidth}px solid ${escapeHtml(s.borderColor)};color:${escapeHtml(s.textColor)};${tbFontCss}font-size:${s.fontSizePx * scale}px;font-weight:${s.fontWeight};text-align:${s.textAlign};border-radius:${s.borderRadiusPx * scale}px;padding:${6 * scale}px;white-space:pre-wrap;overflow:hidden;box-sizing:border-box;z-index:${ov.zIndex};">${escapeHtml(ov.text)}</div>`;
         }
       }
 
@@ -624,6 +624,7 @@ export function generatePrintPages(
         widthPx: paperWidthPx,
         heightPx: paperHeightPx,
         paddingPx: marginPx,
+        ...(workbookFontFamilies.length > 0 ? { fontFamilies: workbookFontFamilies } : {}),
       });
     });
   });
@@ -636,11 +637,48 @@ export function generatePrintPages(
   return allPages;
 }
 
+function collectSameOriginFontFaceRules(): string {
+  if (typeof document === "undefined" || !document.styleSheets) return "";
+  const rules: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      if (sheet.href) {
+        const sheetUrl = new URL(sheet.href, document.baseURI);
+        if (sheetUrl.origin !== window.location.origin) continue;
+      }
+      const cssRules = sheet.cssRules;
+      if (!cssRules) continue;
+      for (const rule of Array.from(cssRules)) {
+        if (rule.cssText.startsWith("@font-face")) {
+          rules.push(rule.cssText);
+        }
+      }
+    } catch {
+      // Skip cross-origin stylesheets that throw SecurityError
+    }
+  }
+  return rules.join("\n");
+}
+
 /**
  * Triggers native browser printing using a temporary invisible iframe with @page styling.
- * Awaits `img.decode()` before printing and cleans up on `afterprint` with a 60s fallback.
+ * Preloads custom workbook fonts, forwards same-origin `@font-face` rules with `<base href>`,
+ * awaits `img.decode()` and `doc.fonts.ready` (2s timeout), and cleans up on `afterprint`.
  */
-export function triggerIframePrint(pages: RenderedPrintPage[], config: PrintConfig): void {
+export async function triggerIframePrint(
+  pages: RenderedPrintPage[],
+  config: PrintConfig,
+): Promise<void> {
+  const uniqueFonts = new Set<string>();
+  for (const p of pages) {
+    if (Array.isArray(p.fontFamilies)) {
+      for (const f of p.fontFamilies) uniqueFonts.add(f);
+    }
+  }
+  if (uniqueFonts.size > 0) {
+    await Promise.all(Array.from(uniqueFonts).map((f) => ensureFontLoaded(f)));
+  }
+
   const paper = PRINT_PAPER_SIZES.find((p) => p.id === config.paperSizeId) || PRINT_PAPER_SIZES[0];
   const isLandscape = config.orientation === "landscape";
 
@@ -665,6 +703,10 @@ export function triggerIframePrint(pages: RenderedPrintPage[], config: PrintConf
   const doc = win?.document;
   if (!win || !doc) return;
 
+  const baseHref =
+    typeof document !== "undefined" && document.baseURI ? escapeHtml(document.baseURI) : "";
+  const fontFaceCss = collectSameOriginFontFaceRules();
+
   const pagesHtml = pages
     .map(
       (p) => `
@@ -681,8 +723,10 @@ export function triggerIframePrint(pages: RenderedPrintPage[], config: PrintConf
     <html>
       <head>
         <meta charset="utf-8" />
+        ${baseHref ? `<base href="${baseHref}" />` : ""}
         <title>Print Document</title>
         <style>
+          ${fontFaceCss}
           @page {
             size: ${widthMm}mm ${heightMm}mm;
             margin: 0;
@@ -729,19 +773,27 @@ export function triggerIframePrint(pages: RenderedPrintPage[], config: PrintConf
   const fallbackTimer = window.setTimeout(cleanup, 60_000);
 
   const images = Array.from(doc.images);
-  void Promise.allSettled(
+  const imgPromise = Promise.allSettled(
     images.map((img) =>
       typeof img.decode === "function" ? img.decode().catch(() => undefined) : Promise.resolve(),
     ),
-  ).then(() => {
-    try {
-      win.focus();
-      win.print();
-    } catch {
-      window.clearTimeout(fallbackTimer);
-      cleanup();
-    }
-  });
+  );
+  const fontsReadyPromise =
+    doc.fonts && doc.fonts.ready
+      ? Promise.race([
+          doc.fonts.ready.catch(() => undefined),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2000)),
+        ])
+      : Promise.resolve();
+
+  await Promise.all([imgPromise, fontsReadyPromise]);
+  try {
+    win.focus();
+    win.print();
+  } catch {
+    window.clearTimeout(fallbackTimer);
+    cleanup();
+  }
 }
 
 function escapeHtml(str: string): string {
