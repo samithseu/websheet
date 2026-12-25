@@ -1,13 +1,30 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, ImageDown, Pencil, Trash2 } from "lucide-react";
+import {
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
+  AlignVerticalJustifyStart,
+  ArrowDown,
+  ArrowUp,
+  ImageDown,
+  Pencil,
+  TextAlignCenter,
+  TextAlignEnd,
+  TextAlignJustify,
+  TextAlignStart,
+  Trash2,
+} from "lucide-react";
 import type { XSpreadsheetDataProxy } from "../types/spreadsheet";
-import type {
-  AnchorPoint,
-  FloatingImageObject,
-  SheetOverlayObject,
-  TextboxObject,
-  WorkbookAssets,
+import {
+  normalizeTextboxAlign,
+  normalizeTextboxVerticalAlign,
+  type AnchorPoint,
+  type FloatingImageObject,
+  type SheetOverlayObject,
+  type TextboxHorizontalAlign,
+  type TextboxObject,
+  type TextboxVerticalAlign,
+  type WorkbookAssets,
 } from "../types/workbookAssets";
 import { FONT_CATALOG, ensureFontLoaded, formatCssFontFamily } from "../utils/fontRegistry";
 
@@ -32,6 +49,33 @@ const HEADER_ROW_HEIGHT = 25;
 const MIN_OVERLAY_W = 32;
 const MIN_OVERLAY_H = 24;
 const DOCK_OFFSET_Y = 44;
+
+const V_ALIGN_TO_CSS: Record<TextboxVerticalAlign, React.CSSProperties["justifyContent"]> = {
+  top: "flex-start",
+  middle: "center",
+  bottom: "flex-end",
+};
+
+const H_ALIGN_OPTIONS: ReadonlyArray<{
+  value: TextboxHorizontalAlign;
+  label: string;
+  Icon: typeof TextAlignStart;
+}> = [
+  { value: "left", label: "Align left", Icon: TextAlignStart },
+  { value: "center", label: "Align center", Icon: TextAlignCenter },
+  { value: "right", label: "Align right", Icon: TextAlignEnd },
+  { value: "justify", label: "Justify text", Icon: TextAlignJustify },
+];
+
+const V_ALIGN_OPTIONS: ReadonlyArray<{
+  value: TextboxVerticalAlign;
+  label: string;
+  Icon: typeof AlignVerticalJustifyStart;
+}> = [
+  { value: "top", label: "Align top", Icon: AlignVerticalJustifyStart },
+  { value: "middle", label: "Align middle", Icon: AlignVerticalJustifyCenter },
+  { value: "bottom", label: "Align bottom", Icon: AlignVerticalJustifyEnd },
+];
 
 type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
@@ -182,6 +226,7 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const trackRef = useRef<HTMLDivElement | null>(null);
     const dockRef = useRef<HTMLDivElement | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const urlCacheRef = useRef<Map<string, string>>(new Map());
     const deletingIdRef = useRef<string | null>(null);
     const editingStateRef = useRef<{ sheetName: string; id: string; text: string } | null>(null);
@@ -248,7 +293,8 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
       const dockW = dock.offsetWidth || 240;
 
       const clampedLeft = Math.max(8, Math.min(x - sx, Math.max(8, vpW - dockW - 8)));
-      const aboveTop = y - sy - DOCK_OFFSET_Y;
+      const dockH = dock.offsetHeight || DOCK_OFFSET_Y;
+      const aboveTop = y - sy - dockH - 8;
       const top = aboveTop < headerHeight + 4 ? y - sy + activeH + 8 : aboveTop;
 
       dock.style.left = `${clampedLeft}px`;
@@ -325,6 +371,25 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
         cache.clear();
       };
     }, []);
+
+    const editingItem = useMemo(() => {
+      if (!editingId) return null;
+      const found = overlays.find((o) => o.id === editingId);
+      return found?.kind === "textbox" ? found : null;
+    }, [overlays, editingId]);
+
+    const editingRenderH =
+      editingItem && draft && draft.id === editingItem.id
+        ? draft.heightPx
+        : (editingItem?.heightPx ?? 0);
+
+    useLayoutEffect(() => {
+      const el = textareaRef.current;
+      if (!editingItem || !el) return;
+      const maxInnerH = Math.max(16, editingRenderH - 12 - editingItem.style.borderWidth * 2);
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, maxInnerH)}px`;
+    }, [editingItem, editingId, textDraft, editingRenderH]);
 
     if (!portalContainer) return null;
 
@@ -408,6 +473,37 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
         return;
       }
       e.preventDefault();
+    };
+
+    const handleDockKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (typeof HTMLElement !== "undefined" && "focusGroup" in HTMLElement.prototype) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" || target.tagName === "SELECT")
+      ) {
+        return;
+      }
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") {
+        return;
+      }
+      const dock = dockRef.current;
+      if (!dock) return;
+      const items = Array.from(
+        dock.querySelectorAll<HTMLElement>(
+          "button:not([disabled]), input:not([disabled]), select:not([disabled])",
+        ),
+      );
+      if (items.length === 0) return;
+      const idx = items.indexOf(document.activeElement as HTMLElement);
+      let nextIdx = idx;
+      if (e.key === "ArrowRight") nextIdx = idx >= 0 ? (idx + 1) % items.length : 0;
+      else if (e.key === "ArrowLeft")
+        nextIdx = idx >= 0 ? (idx - 1 + items.length) % items.length : items.length - 1;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = items.length - 1;
+      e.preventDefault();
+      items[nextIdx]?.focus();
     };
 
     const handlePointerDown = (
@@ -660,26 +756,25 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                       }}
                     />
                   ) : isEditing ? (
-                    <textarea
-                      autoFocus
-                      aria-label="Edit textbox content"
-                      value={textDraft}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const next = { sheetName, id: item.id, text: val };
-                        editingStateRef.current = next;
-                        setEditingState(next);
+                    <div
+                      onMouseDown={(e) => {
+                        if (e.target !== textareaRef.current) {
+                          e.preventDefault();
+                          textareaRef.current?.focus();
+                        }
                       }}
-                      onBlur={() => finishEditing(item.id)}
                       onPointerDown={(e) => e.stopPropagation()}
                       style={{
                         width: "100%",
                         height: "100%",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent:
+                          V_ALIGN_TO_CSS[normalizeTextboxVerticalAlign(item.style.verticalAlign)],
                         boxSizing: "border-box",
                         fontFamily: item.style.fontFamily
                           ? formatCssFontFamily(item.style.fontFamily)
                           : "inherit",
-                        resize: "none",
                         padding: 6,
                         background: item.style.bgColor,
                         border: `${item.style.borderWidth}px solid ${item.style.borderColor}`,
@@ -687,15 +782,50 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                         color: item.style.textColor,
                         fontSize: item.style.fontSizePx,
                         fontWeight: item.style.fontWeight,
-                        textAlign: item.style.textAlign,
-                        outline: "none",
+                        lineHeight: 1.4,
+                        overflow: "hidden",
                       }}
-                    />
+                    >
+                      <textarea
+                        ref={textareaRef}
+                        autoFocus
+                        aria-label="Edit textbox content"
+                        value={textDraft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const next = { sheetName, id: item.id, text: val };
+                          editingStateRef.current = next;
+                          setEditingState(next);
+                        }}
+                        onBlur={() => finishEditing(item.id)}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        style={{
+                          width: "100%",
+                          maxHeight: "100%",
+                          boxSizing: "border-box",
+                          fontFamily: "inherit",
+                          fontSize: "inherit",
+                          fontWeight: "inherit",
+                          color: "inherit",
+                          lineHeight: 1.4,
+                          textAlign: normalizeTextboxAlign(item.style.textAlign),
+                          resize: "none",
+                          background: "transparent",
+                          border: "none",
+                          padding: 0,
+                          outline: "none",
+                        }}
+                      />
+                    </div>
                   ) : (
                     <div
                       style={{
                         width: "100%",
                         height: "100%",
+                        display: "flex",
+                        flexDirection: "column",
+                        justifyContent:
+                          V_ALIGN_TO_CSS[normalizeTextboxVerticalAlign(item.style.verticalAlign)],
                         padding: 6,
                         background: item.style.bgColor,
                         border: `${item.style.borderWidth}px solid ${item.style.borderColor}`,
@@ -703,8 +833,8 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                         color: item.style.textColor,
                         fontSize: item.style.fontSizePx,
                         fontWeight: item.style.fontWeight,
-                        textAlign: item.style.textAlign,
-                        whiteSpace: "pre-wrap",
+                        textAlign: normalizeTextboxAlign(item.style.textAlign),
+                        lineHeight: 1.4,
                         overflow: "hidden",
                         boxSizing: "border-box",
                         fontFamily: item.style.fontFamily
@@ -712,7 +842,15 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                           : "inherit",
                       }}
                     >
-                      {item.text}
+                      <div
+                        style={{
+                          width: "100%",
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-word",
+                        }}
+                      >
+                        {item.text}
+                      </div>
                     </div>
                   )}
 
@@ -753,17 +891,21 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
             className="ui-dock"
             role="toolbar"
             aria-label="Overlay object actions"
+            {...({ focusgroup: "toolbar wrap" } as Record<string, string>)}
             style={{
               position: "absolute",
               left: 8,
               top: 8,
               zIndex: 18,
               pointerEvents: "auto",
+              flexWrap: "wrap",
+              maxWidth: "calc(100% - 16px)",
               gap: 4,
               padding: "4px 6px",
             }}
             onMouseDown={preventDockBlur}
             onPointerDown={preventDockBlur}
+            onKeyDown={handleDockKeyDown}
           >
             {selectedItem.kind === "textbox" && (
               <>
@@ -804,28 +946,55 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                   }
                   className="h-6 w-6 cursor-pointer rounded border border-edge bg-transparent p-0"
                 />
-                <select
-                  aria-label="Textbox alignment"
-                  value={selectedItem.style.textAlign}
-                  onChange={(e) =>
-                    updateItem(selectedItem.id, (cur) =>
-                      cur.kind === "textbox"
-                        ? {
-                            ...cur,
-                            style: {
-                              ...cur.style,
-                              textAlign: e.target.value as TextboxObject["style"]["textAlign"],
-                            },
-                          }
-                        : cur,
-                    )
-                  }
-                  className="h-6 rounded border border-edge bg-paper px-1 text-xs text-ink"
-                >
-                  <option value="left">Left</option>
-                  <option value="center">Center</option>
-                  <option value="right">Right</option>
-                </select>
+                <div className="ui-segmented" role="group" aria-label="Horizontal text alignment">
+                  {H_ALIGN_OPTIONS.map(({ value, label, Icon }) => {
+                    const active = normalizeTextboxAlign(selectedItem.style.textAlign) === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        className="ui-segment min-w-6 min-h-6 justify-center p-0"
+                        aria-pressed={active}
+                        aria-label={label}
+                        title={label}
+                        onClick={() =>
+                          updateItem(selectedItem.id, (cur) =>
+                            cur.kind === "textbox"
+                              ? { ...cur, style: { ...cur.style, textAlign: value } }
+                              : cur,
+                          )
+                        }
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="ui-segmented" role="group" aria-label="Vertical text alignment">
+                  {V_ALIGN_OPTIONS.map(({ value, label, Icon }) => {
+                    const active =
+                      normalizeTextboxVerticalAlign(selectedItem.style.verticalAlign) === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        className="ui-segment min-w-6 min-h-6 justify-center p-0"
+                        aria-pressed={active}
+                        aria-label={label}
+                        title={label}
+                        onClick={() =>
+                          updateItem(selectedItem.id, (cur) =>
+                            cur.kind === "textbox"
+                              ? { ...cur, style: { ...cur.style, verticalAlign: value } }
+                              : cur,
+                          )
+                        }
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
                 <select
                   aria-label="Textbox font"
                   value={selectedItem.style.fontFamily ?? ""}

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { test, expect } from "@playwright/test";
 import * as XLSX from "xlsx";
 
@@ -808,6 +809,67 @@ test.describe("WebSheet UI & Interaction Regressions", () => {
     await expect(tbFontSelect).toBeVisible();
     await tbFontSelect.selectOption("Battambang");
     await expect(tbFontSelect).toHaveValue("Battambang");
+  });
+
+  test("textbox horizontal and vertical alignment buttons keep textarea focus and export to .xlsx", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+    });
+    await openBlankSheet(page);
+    await page.getByRole("menuitem", { name: "Insert" }).click();
+    await page.getByRole("menuitem", { name: "Textbox" }).click();
+
+    const textbox = page.locator('[aria-roledescription="Textbox"]');
+    await expect(textbox).toBeVisible();
+    await textbox.dblclick();
+
+    const textarea = textbox.getByRole("textbox", { name: "Edit textbox content" });
+    await expect(textarea).toBeVisible();
+    await textarea.fill("Hello");
+
+    const dock = page.getByRole("toolbar", { name: "Overlay object actions" });
+    const alignCenter = dock.getByRole("button", { name: "Align center" });
+    const alignMiddle = dock.getByRole("button", { name: "Align middle" });
+
+    await alignCenter.click();
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveValue("Hello");
+    await expect(alignCenter).toHaveAttribute("aria-pressed", "true");
+
+    await alignMiddle.click();
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveValue("Hello");
+    await expect(alignMiddle).toHaveAttribute("aria-pressed", "true");
+
+    await page.keyboard.press("Escape");
+    const displayBox = textbox.locator("> div").first();
+    await expect(displayBox).toHaveCSS("text-align", "center");
+    await expect(displayBox).toHaveCSS("justify-content", "center");
+
+    // Verify exported .xlsx persists algn="ctr" and anchor="ctr"
+    const dlPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: /Save \(\.xlsx\)/i }).click();
+    const dl = await dlPromise;
+    const savedPath = await dl.path();
+    const savedBytes = fs.readFileSync(savedPath!);
+    const CFB =
+      (XLSX as unknown as { default?: { CFB: typeof XLSX.CFB } }).default?.CFB ?? XLSX.CFB;
+    const cfb = CFB.read(new Uint8Array(savedBytes), { type: "array" });
+    const drawingXml = new TextDecoder().decode(
+      CFB.find(cfb, "/xl/drawings/drawing1.xml")!.content as Uint8Array,
+    );
+    expect(drawingXml).toContain('algn="ctr"');
+    expect(drawingXml).toContain('anchor="ctr"');
+
+    // Narrow viewport: dock wraps without overflowing viewport width
+    await page.setViewportSize({ width: 420, height: 700 });
+    await textbox.click();
+    await expect(dock).toBeVisible();
+    const dockBox = (await dock.boundingBox())!;
+    expect(dockBox.x).toBeGreaterThanOrEqual(0);
+    expect(dockBox.x + dockBox.width).toBeLessThanOrEqual(420);
   });
 
   test("opens wide/tall .xlsx with right-side table, reloads immediately, and restores session", async ({

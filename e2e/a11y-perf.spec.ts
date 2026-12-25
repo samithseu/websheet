@@ -301,4 +301,31 @@ test.describe("WebSheet WCAG 2.2 AA, Privacy & Performance", () => {
     await page.waitForTimeout(250);
     expect(externalRequests).toEqual([]);
   });
+
+  test("selected textbox alignment toolbar passes WCAG 2.2 AA in light and dark themes", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: /New Spreadsheet/i }).click();
+    await expect(page.locator("#spreadsheet-grid")).toBeVisible();
+
+    await page.getByRole("menuitem", { name: "Insert" }).click();
+    await page.getByRole("menuitem", { name: "Textbox" }).click();
+    const dock = page.getByRole("toolbar", { name: "Overlay object actions" });
+    await expect(dock).toBeVisible();
+
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      const results = await new AxeBuilder({ page })
+        .include('[aria-label="Overlay object actions"]')
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+        .analyze();
+      const blocking = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious",
+      );
+      expect(blocking, `Textbox dock ${theme} violations`).toEqual([]);
+    }
+  });
 });
