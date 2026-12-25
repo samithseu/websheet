@@ -233,6 +233,33 @@ export const FORMULA_CATALOG: readonly FormulaCatalogEntry[] = [
     example: '=COUNTIFS(A1:A10, "East", B1:B10, ">50")',
     template: "=COUNTIFS(",
   },
+  {
+    name: "RANK",
+    category: "Statistical",
+    syntax: "RANK(number, ref, [order])",
+    description:
+      "Returns the rank of a number in a list of numbers (order 0 or omitted = descending, non-zero = ascending).",
+    example: "=RANK(A2, $A$2:$A$10, 0)",
+    template: "=RANK(",
+  },
+  {
+    name: "RANK.EQ",
+    category: "Statistical",
+    syntax: "RANK.EQ(number, ref, [order])",
+    description:
+      "Returns the rank of a number in a list of numbers; tied values receive the same top rank.",
+    example: "=RANK.EQ(A2, $A$2:$A$10, 0)",
+    template: "=RANK.EQ(",
+  },
+  {
+    name: "RANK.AVG",
+    category: "Statistical",
+    syntax: "RANK.AVG(number, ref, [order])",
+    description:
+      "Returns the rank of a number in a list of numbers; tied values receive their average rank.",
+    example: "=RANK.AVG(A2, $A$2:$A$10, 0)",
+    template: "=RANK.AVG(",
+  },
 
   // Logical (8)
   {

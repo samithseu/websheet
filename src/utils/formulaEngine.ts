@@ -663,6 +663,127 @@ interface EvalContext {
   volatileHit: boolean;
 }
 
+interface RankIndex {
+  error: FormulaError | null;
+  total: number;
+  firstIndex: Map<number, number>;
+  counts: Map<number, number>;
+}
+
+const RANK_INDEX_SENTINEL = "__ws_rank_sentinel__";
+const rankIndexStore = new WeakMap<Map<string, FormulaScalar>, Map<string, RankIndex>>();
+
+function getRankIndexMap(evalCache: Map<string, FormulaScalar>): Map<string, RankIndex> {
+  if (!evalCache.has(RANK_INDEX_SENTINEL)) {
+    const fresh = new Map<string, RankIndex>();
+    rankIndexStore.set(evalCache, fresh);
+    evalCache.set(RANK_INDEX_SENTINEL, null);
+    return fresh;
+  }
+  let map = rankIndexStore.get(evalCache);
+  if (!map) {
+    map = new Map<string, RankIndex>();
+    rankIndexStore.set(evalCache, map);
+  }
+  return map;
+}
+
+function getOrBuildRankIndex(refNode: AstNode, ctx: EvalContext): RankIndex | FormulaError {
+  if (refNode.kind === "cell") {
+    const sIdx = resolveSheetIndex(ctx, refNode.sheet);
+    if (sIdx < 0) return errVal("#REF!");
+    const v = evalCellByCoord(ctx, sIdx, refNode.row, refNode.col);
+    if (isFormulaError(v)) {
+      return { error: v, total: 0, firstIndex: new Map(), counts: new Map() };
+    }
+    const firstIndex = new Map<number, number>();
+    const counts = new Map<number, number>();
+    if (typeof v === "number" && Number.isFinite(v)) {
+      firstIndex.set(v, 0);
+      counts.set(v, 1);
+      return { error: null, total: 1, firstIndex, counts };
+    }
+    return { error: null, total: 0, firstIndex, counts };
+  }
+
+  if (refNode.kind !== "range") {
+    return errVal("#VALUE!");
+  }
+
+  const sIdx = resolveSheetIndex(ctx, refNode.sheet);
+  if (sIdx < 0) return errVal("#REF!");
+
+  const rangeKey = `${sIdx}:${refNode.sri}:${refNode.sci}:${refNode.eri}:${refNode.eci}`;
+  const indexMap = getRankIndexMap(ctx.evalCache);
+  const cached = indexMap.get(rangeKey);
+  if (cached) return cached;
+
+  const parentVolatile = ctx.volatileHit;
+  ctx.volatileHit = false;
+
+  const nums: number[] = [];
+  let firstErr: FormulaError | null = null;
+  const usedSparse = forEachPopulatedInRange(
+    ctx,
+    sIdx,
+    refNode.sri,
+    refNode.sci,
+    refNode.eri,
+    refNode.eci,
+    (v) => {
+      if (isFormulaError(v)) {
+        firstErr = v;
+        return false;
+      }
+      if (typeof v === "number" && Number.isFinite(v)) {
+        nums.push(v);
+      }
+    },
+  );
+  if (!usedSparse && !firstErr) {
+    for (let r = refNode.sri; r <= refNode.eri && !firstErr; r++) {
+      for (let c = refNode.sci; c <= refNode.eci; c++) {
+        const v = evalCellByCoord(ctx, sIdx, r, c);
+        if (isFormulaError(v)) {
+          firstErr = v;
+          break;
+        }
+        if (typeof v === "number" && Number.isFinite(v)) {
+          nums.push(v);
+        }
+      }
+    }
+  }
+
+  const rangeVolatile = ctx.volatileHit;
+  ctx.volatileHit = parentVolatile || rangeVolatile;
+
+  const firstIndex = new Map<number, number>();
+  const counts = new Map<number, number>();
+  let idxObj: RankIndex;
+  if (firstErr) {
+    idxObj = { error: firstErr, total: 0, firstIndex, counts };
+  } else {
+    nums.sort((a, b) => b - a);
+    for (let i = 0; i < nums.length; i++) {
+      const val = nums[i];
+      const prevCount = counts.get(val);
+      if (prevCount === undefined) {
+        firstIndex.set(val, i);
+        counts.set(val, 1);
+      } else {
+        counts.set(val, prevCount + 1);
+      }
+    }
+    idxObj = { error: null, total: nums.length, firstIndex, counts };
+  }
+
+  if (!rangeVolatile) {
+    indexMap.set(rangeKey, idxObj);
+  }
+  return idxObj;
+}
+
 function resolveSheetIndex(ctx: EvalContext, name?: string): number {
   if (!name) return ctx.sheetIndex;
   const target = name.toLowerCase();
@@ -1557,6 +1678,33 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
         }
       }
       return count;
+    }
+
+    case "RANK":
+    case "RANK.EQ":
+    case "RANK.AVG": {
+      if (args.length < 2) return errVal("#VALUE!");
+      const numRaw = evalNode(args[0], ctx);
+      if (isFormulaError(numRaw)) return numRaw;
+      const targetNum = toNumber(numRaw);
+      if (isFormulaError(targetNum)) return targetNum;
+      const order = args[2] ? toNumber(evalNode(args[2], ctx)) : 0;
+      if (isFormulaError(order)) return order;
+
+      const index = getOrBuildRankIndex(args[1], ctx);
+      if (isFormulaError(index)) return index;
+      if (index.error) return index.error;
+
+      const pos = index.firstIndex.get(targetNum);
+      const count = index.counts.get(targetNum);
+      if (pos === undefined || count === undefined) return errVal("#N/A");
+
+      const ascending = order !== 0;
+      const baseRank = ascending ? index.total - (pos + count) + 1 : pos + 1;
+      if (name === "RANK.AVG" && count > 1) {
+        return baseRank + (count - 1) / 2;
+      }
+      return baseRank;
     }
 
     // --- Logical ---

@@ -1,4 +1,8 @@
-import type { ClosedSheetSnapshot, PersistedSessionSnapshot } from "../types/spreadsheet";
+import {
+  ensureSheetDimensions,
+  type ClosedSheetSnapshot,
+  type PersistedSessionSnapshot,
+} from "../types/spreadsheet";
 import type { MediaAsset } from "../types/workbookAssets";
 
 export const DB_NAME = "websheet-recovery-db";
@@ -12,7 +16,12 @@ interface StoredSessionRecord extends PersistedSessionSnapshot {
   mediaIds?: string[];
 }
 
-type SaveResult = { ok: boolean; quotaWarning?: string };
+export interface SaveResult {
+  ok: boolean;
+  quotaWarning?: string;
+  errorName?: string;
+  errorMessage?: string;
+}
 
 let cachedDb: IDBDatabase | null = null;
 let openPromise: Promise<IDBDatabase> | null = null;
@@ -20,6 +29,7 @@ const persistedMediaIds = new Set<string>();
 let mediaIdsSeeded = false;
 let inFlightSave: Promise<SaveResult> | null = null;
 let pendingSnapshot: PersistedSessionSnapshot | null = null;
+let opEpoch = 0;
 
 function openDb(): Promise<IDBDatabase> {
   if (cachedDb) return Promise.resolve(cachedDb);
@@ -46,12 +56,18 @@ function openDb(): Promise<IDBDatabase> {
 
     req.onsuccess = () => {
       const db = req.result;
-      db.onversionchange = () => {
-        db.close();
+      const resetHandle = () => {
         cachedDb = null;
         openPromise = null;
         persistedMediaIds.clear();
         mediaIdsSeeded = false;
+      };
+      db.onversionchange = () => {
+        db.close();
+        resetHandle();
+      };
+      db.onclose = () => {
+        resetHandle();
       };
       cachedDb = db;
       openPromise = null;
@@ -142,6 +158,13 @@ function putSnapshotOnDb(db: IDBDatabase, snapshot: PersistedSessionSnapshot): P
       mediaIds: nextIds,
     };
     sessionStore.put(slimRecord, ACTIVE_SESSION_KEY);
+    if (typeof tx.commit === "function") {
+      try {
+        tx.commit();
+      } catch {
+        // Some mock IDB implementations may not support explicit commit
+      }
+    }
 
     tx.oncomplete = () => {
       for (const id of addedIds) {
@@ -163,40 +186,101 @@ function isQuotaError(err: unknown): boolean {
   return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED";
 }
 
-async function runSave(snapshot: PersistedSessionSnapshot): Promise<SaveResult> {
+function errorMeta(err: unknown): { errorName?: string; errorMessage?: string } {
+  if (err instanceof Error) {
+    return { errorName: err.name, errorMessage: err.message };
+  }
+  if (err && typeof err === "object") {
+    const e = err as { name?: unknown; message?: unknown };
+    return {
+      errorName: typeof e.name === "string" ? e.name : undefined,
+      errorMessage: typeof e.message === "string" ? e.message : undefined,
+    };
+  }
+  return {};
+}
+
+function collectReferencedMediaIds(snapshot: PersistedSessionSnapshot): Set<string> {
+  const referenced = new Set<string>();
+  for (const sheet of snapshot.sheets) {
+    if (!sheet.rows || typeof sheet.rows !== "object") continue;
+    for (const rKey of Object.keys(sheet.rows)) {
+      if (rKey === "len") continue;
+      const row = sheet.rows[Number(rKey)];
+      if (!row || typeof row !== "object" || !row.cells) continue;
+      for (const cKey of Object.keys(row.cells)) {
+        const cell = row.cells[Number(cKey)];
+        if (cell?.image?.assetId) referenced.add(cell.image.assetId);
+      }
+    }
+  }
+  for (const list of Object.values(snapshot.assets.overlaysBySheet)) {
+    for (const item of list) {
+      if (item.kind === "image" && item.assetId) referenced.add(item.assetId);
+    }
+  }
+  return referenced;
+}
+
+async function runSave(snapshot: PersistedSessionSnapshot, epoch: number): Promise<SaveResult> {
+  if (epoch !== opEpoch) {
+    return { ok: false };
+  }
   try {
     const db = cachedDb ?? (await openDb());
+    if (epoch !== opEpoch) return { ok: false };
     if (!mediaIdsSeeded) {
       await ensureMediaIdsSeeded(db);
     }
+    if (epoch !== opEpoch) return { ok: false };
     await putSnapshotOnDb(db, snapshot);
     return { ok: true };
   } catch (err) {
     if (isQuotaError(err) && snapshot.closedSheets.length > 0) {
       try {
         const db = cachedDb ?? (await openDb());
+        if (epoch !== opEpoch) return { ok: false };
         if (!mediaIdsSeeded) {
           await ensureMediaIdsSeeded(db);
         }
-        await putSnapshotOnDb(db, { ...snapshot, closedSheets: [] });
+        const referenced = collectReferencedMediaIds(snapshot);
+        const prunedMedia: Record<string, MediaAsset> = {};
+        for (const [id, asset] of Object.entries(snapshot.assets.media)) {
+          if (referenced.has(id)) prunedMedia[id] = asset;
+        }
+        const trimmedSnapshot: PersistedSessionSnapshot = {
+          ...snapshot,
+          assets: {
+            media: prunedMedia,
+            overlaysBySheet: snapshot.assets.overlaysBySheet,
+          },
+          closedSheets: [],
+        };
+        await putSnapshotOnDb(db, trimmedSnapshot);
         return {
           ok: true,
           quotaWarning:
             "Browser storage is nearly full. Closed-sheet undo history was trimmed to preserve your active workbook.",
         };
-      } catch {
+      } catch (retryErr) {
+        console.warn("[sessionStorage] Quota retry failed:", retryErr);
         return {
           ok: false,
           quotaWarning:
             "Browser storage quota exceeded. Auto-save could not store this snapshot locally.",
+          ...errorMeta(retryErr),
         };
       }
+    }
+    if (!isQuotaError(err)) {
+      console.warn("[sessionStorage] Failed to save session snapshot:", err);
     }
     return {
       ok: false,
       quotaWarning: isQuotaError(err)
         ? "Browser storage quota exceeded. Auto-save could not store this snapshot locally."
         : undefined,
+      ...errorMeta(err),
     };
   }
 }
@@ -213,6 +297,7 @@ export function saveSessionSnapshot(snapshot: PersistedSessionSnapshot): Promise
     return inFlightSave;
   }
 
+  const startEpoch = opEpoch;
   let current: PersistedSessionSnapshot | null = snapshot;
   const saveTask = (async (): Promise<SaveResult> => {
     let lastResult: SaveResult = { ok: true };
@@ -220,7 +305,11 @@ export function saveSessionSnapshot(snapshot: PersistedSessionSnapshot): Promise
       while (current !== null) {
         const next = current;
         pendingSnapshot = null;
-        lastResult = await runSave(next);
+        if (opEpoch !== startEpoch) {
+          lastResult = { ok: false };
+          break;
+        }
+        lastResult = await runSave(next, startEpoch);
         current = pendingSnapshot;
       }
       return lastResult;
@@ -248,8 +337,27 @@ export async function loadSessionSnapshot(): Promise<PersistedSessionSnapshot | 
       return null;
     }
 
+    const repairClosedSheets = (
+      closed: ClosedSheetSnapshot[] | undefined,
+    ): ClosedSheetSnapshot[] => {
+      if (!Array.isArray(closed)) return [];
+      return closed.map((entry) => {
+        if (!entry || !entry.sheet) return entry;
+        const overlayAssets = entry.overlays?.length
+          ? { media: {}, overlaysBySheet: { [entry.sheet.name]: entry.overlays } }
+          : undefined;
+        const [repairedSheet] = ensureSheetDimensions([entry.sheet], overlayAssets);
+        return repairedSheet === entry.sheet ? entry : { ...entry, sheet: repairedSheet };
+      });
+    };
+
     if (!Array.isArray(val.mediaIds)) {
-      return val;
+      const assets = val.assets ?? { media: {}, overlaysBySheet: {} };
+      return {
+        ...val,
+        sheets: ensureSheetDimensions(val.sheets, assets),
+        closedSheets: repairClosedSheets(val.closedSheets),
+      };
     }
 
     const mediaIds = val.mediaIds;
@@ -282,20 +390,23 @@ export async function loadSessionSnapshot(): Promise<PersistedSessionSnapshot | 
     }
     mediaIdsSeeded = true;
 
+    const hydratedAssets = {
+      media: hydratedMedia,
+      overlaysBySheet: val.assets?.overlaysBySheet ?? {},
+    };
+
     return {
       schemaVersion: val.schemaVersion,
       filename: val.filename,
-      sheets: val.sheets,
-      assets: {
-        media: hydratedMedia,
-        overlaysBySheet: val.assets?.overlaysBySheet ?? {},
-      },
+      sheets: ensureSheetDimensions(val.sheets, hydratedAssets),
+      assets: hydratedAssets,
       activeSheetIndex: val.activeSheetIndex,
-      closedSheets: val.closedSheets,
+      closedSheets: repairClosedSheets(val.closedSheets),
       savedAt: val.savedAt,
       hadUnsavedChanges: val.hadUnsavedChanges,
     };
-  } catch {
+  } catch (err) {
+    console.warn("[sessionStorage] Failed to load session snapshot:", err);
     return null;
   }
 }
@@ -305,6 +416,7 @@ export async function loadSessionSnapshot(): Promise<PersistedSessionSnapshot | 
  * (e.g. corrupted DB), closes the handle and deletes the entire database.
  */
 export async function clearSessionSnapshot(): Promise<void> {
+  opEpoch += 1;
   pendingSnapshot = null;
   if (inFlightSave) {
     try {
@@ -325,8 +437,9 @@ export async function clearSessionSnapshot(): Promise<void> {
       tx.onabort = () => reject(tx.error ?? new Error("Clear session transaction aborted."));
     });
     persistedMediaIds.clear();
-    mediaIdsSeeded = false;
-  } catch {
+    mediaIdsSeeded = true;
+  } catch (err) {
+    console.warn("[sessionStorage] Clear failed, deleting DB:", err);
     persistedMediaIds.clear();
     mediaIdsSeeded = false;
     try {

@@ -64,7 +64,7 @@ function xSpreadsheetHooksPlugin(): Plugin {
       out = replaceExact(
         out,
         "We={};",
-        `We={};var __wsPtPx={};function __wsToPx(t){var _v=__wsPtPx[t];if(void 0!==_v)return _v;for(var e=0;e<Pe.length;e+=1){var n=Pe[e];if(n.pt===t)return __wsPtPx[t]=n.px}return __wsPtPx[t]=t}var __wsHooks=typeof window!=="undefined"?(window.__websheetXSpreadsheet=window.__websheetXSpreadsheet||{formulas:Ne,formulaMap:We,evaluator:null,cellImageRenderer:null,canvasTheme:null,dataVersion:0,bumpDataVersion:function(){__wsHooks.dataVersion+=1},setEvaluator:function(fn){__wsHooks.evaluator=fn},setCellImageRenderer:function(fn){__wsHooks.cellImageRenderer=fn},setCanvasTheme:function(p){__wsHooks.canvasTheme=p;if(p){Je.fillStyle=p.headerBg;Ge.fillStyle=p.canvasBg;Ge.strokeStyle=p.gridLine}else{Je.fillStyle="#f4f5f8";Ge.fillStyle="#fff";Ge.strokeStyle="#e6e6e6"}}}):null;`,
+        `We={};var __wsPtPx={};function __wsToPx(t){var _v=__wsPtPx[t];if(void 0!==_v)return _v;for(var e=0;e<Pe.length;e+=1){var n=Pe[e];if(n.pt===t)return __wsPtPx[t]=n.px}return __wsPtPx[t]=t}function __wsFmtFont(name){if(!name||"string"!=typeof name)return"Arial, sans-serif";var clean=name.replace(/["';\\r\\n{}<>\\\\]/g,"").replace(/\\s+/g," ").trim().slice(0,64);if(!clean)return"Arial, sans-serif";return /^[A-Za-z][A-Za-z0-9-]*$/.test(clean)?clean+", sans-serif":'"'+clean+'", sans-serif'}var __wsHooks=typeof window!=="undefined"?(window.__websheetXSpreadsheet=window.__websheetXSpreadsheet||{formulas:Ne,formulaMap:We,evaluator:null,cellImageRenderer:null,canvasTheme:null,dataVersion:0,fonts:null,onFontSelect:null,autofillHandler:null,onCornerDoubleClick:null,autofillModifier:!1,__wsFormatFont:__wsFmtFont,bumpDataVersion:function(){__wsHooks.dataVersion+=1},setEvaluator:function(fn){__wsHooks.evaluator=fn},setCellImageRenderer:function(fn){__wsHooks.cellImageRenderer=fn},setFonts:function(list){__wsHooks.fonts=list},setOnFontSelect:function(fn){__wsHooks.onFontSelect=fn},setAutofillHandler:function(fn){__wsHooks.autofillHandler=fn},setOnCornerDoubleClick:function(fn){__wsHooks.onCornerDoubleClick=fn},setCanvasTheme:function(p){__wsHooks.canvasTheme=p;if(p){Je.fillStyle=p.headerBg;Ge.fillStyle=p.canvasBg;Ge.strokeStyle=p.gridLine}else{Je.fillStyle="#f4f5f8";Ge.fillStyle="#fff";Ge.strokeStyle="#e6e6e6"}}}):null;`,
         "formulaMap We={}",
       );
 
@@ -92,6 +92,28 @@ function xSpreadsheetHooksPlugin(): Plugin {
         `key:"add",value:function(t){this.undoItems.push(JSON.stringify(t)),this.redoItems=[]}`,
         `key:"add",value:function(t){this.undoItems.push(JSON.stringify(t)),this.undoItems.length>50&&this.undoItems.shift(),this.redoItems=[]}`,
         "History.add cap",
+      );
+
+      // 1c. Non-mutating Rows.setData & Cols.setData preserving bounds above max numeric key
+      out = replaceExact(
+        out,
+        `})}},{key:"setData",value:function(t){t.len&&(this.len=t.len,delete t.len),this._=t}},{key:"getData",value:function(){va`,
+        `})}},{key:"setData",value:function(t){var _c=Object.assign({},t),_base="number"==typeof _c.len?_c.len:this.len,_max=-1;delete _c.len;var _ks=Object.keys(_c);for(var _i=0;_i<_ks.length;_i+=1){var _n=Number(_ks[_i]);if(_n===(_n|0)&&_n>_max)_max=_n}this.len=Math.max(_base,_max+1),this._=_c}},{key:"getData",value:function(){va`,
+        "Rows.setData non-mutating bounds",
+      );
+      out = replaceExact(
+        out,
+        `key:"setData",value:function(t){t.len&&(this.len=t.len,delete t.len),this._=t}},{key:"getData",value:function(){var t=th`,
+        `key:"setData",value:function(t){var _c=Object.assign({},t),_base="number"==typeof _c.len?_c.len:this.len,_max=-1;delete _c.len;var _ks=Object.keys(_c);for(var _i=0;_i<_ks.length;_i+=1){var _n=Number(_ks[_i]);if(_n===(_n|0)&&_n>_max)_max=_n}this.len=Math.max(_base,_max+1),this._=_c}},{key:"getData",value:function(){var t=th`,
+        "Cols.setData non-mutating bounds",
+      );
+
+      // 1d. Hook DataProxy.autofill to use custom autofillHandler inside single changeData undo
+      out = replaceExact(
+        out,
+        `key:"autofill",value:function(t,e){var n=this,r=arguments.length>2&&void 0!==arguments[2]?arguments[2]:function(){},i=this.selector.range;return!!st.call(this,i,t,r)&&(this.changeData(function(){ut.call(n,i,t,e,!0)}),!0)}`,
+        `key:"autofill",value:function(t,e){var n=this,r=arguments.length>2&&void 0!==arguments[2]?arguments[2]:function(){},i=this.selector.range;return!!st.call(this,i,t,r)&&(this.changeData(function(){if(__wsHooks&&__wsHooks.autofillHandler){__wsHooks.autofillHandler(n,i,t,e,!!__wsHooks.autofillModifier)}else{ut.call(n,i,t,e,!0)}}),!0)}`,
+        "DataProxy.autofill hook",
       );
 
       // 2. Hook Draw.prototype.resize to skip backing-store reallocation when dimensions are unchanged
@@ -145,6 +167,14 @@ function xSpreadsheetHooksPlugin(): Plugin {
         `key:"dropdown",value:function(t){var e=this.ctx,n=t.x,r=t.y,i=n+t.width-15,o=r+t.height-15;e.save(),e.beginPath(),e.moveTo(xe(i),xe(o)),e.lineTo(xe(i+8),xe(o)),e.lineTo(xe(i+4),xe(o+6)),e.closePath(),e.fillStyle=(__wsHooks&&__wsHooks.canvasTheme?__wsHooks.canvasTheme.headerText:"rgba(0, 0, 0, .45)"),e.fill(),e.restore()}`,
         "Draw.dropdown theme color",
       );
+      // 2c. Draw.text quote/sanitize font name via __wsFmtFont
+      out = replaceExact(
+        out,
+        `t(c.bold?"bold":""," ").concat(xe(c.size),"px ").concat(c.name)`,
+        `t(c.bold?"bold":""," ").concat(xe(c.size),"px ").concat(__wsFmtFont(c.name))`,
+        "Draw.text quoted font",
+      );
+
       out = replaceExact(
         out,
         `y.forEach(function(t){var e=o.measureText(t).width;n.fillText(t,h,b),u&&_e.call(n,"strike",h,b,a,l,c.size,e),f&&_e.call(n,"underline",h,b,a,l,c.size,e),b+=c.size+2})`,
@@ -236,7 +266,7 @@ function xSpreadsheetHooksPlugin(): Plugin {
       out = replaceExact(
         out,
         `.on("mousedown",function(t){p.clear(),d.hide(),2===t.buttons?(a.data.xyInSelectedRect(t.offsetX,t.offsetY)?d.setPosition(t.offsetX,t.offsetY):(hl.call(a,t),d.setPosition(t.offsetX,t.offsetY)),t.stopPropagation()):2===t.detail?dl.call(a):hl.call(a,t)})`,
-        `.on("mousedown",function(t){if(t.target&&t.target.closest&&t.target.closest(".ws-overlay-viewport")){a.focusing=!1;return}p.clear(),d.hide(),2===t.buttons?(a.data.xyInSelectedRect(t.offsetX,t.offsetY)?d.setPosition(t.offsetX,t.offsetY):(hl.call(a,t),d.setPosition(t.offsetX,t.offsetY)),t.stopPropagation()):2===t.detail?dl.call(a):hl.call(a,t)})`,
+        `.on("mousedown",function(t){if(t.target&&t.target.closest&&t.target.closest(".ws-overlay-viewport")){a.focusing=!1;return}if(t.target&&t.target.closest&&t.target.closest(".x-spreadsheet-dropdown-font"))return;p.clear(),d.hide(),2===t.buttons?(a.data.xyInSelectedRect(t.offsetX,t.offsetY)?d.setPosition(t.offsetX,t.offsetY):(hl.call(a,t),d.setPosition(t.offsetX,t.offsetY)),t.stopPropagation()):2===t.detail?(t.target&&t.target.className==="".concat(kt,"-selector-corner")&&__wsHooks&&__wsHooks.onCornerDoubleClick?__wsHooks.onCornerDoubleClick(a):dl.call(a)):hl.call(a,t)})`,
         "overlayerEl mousedown overlay guard",
       );
       out = replaceExact(
@@ -248,8 +278,14 @@ function xSpreadsheetHooksPlugin(): Plugin {
       out = replaceExact(
         out,
         `,yt(window,"click",function(t){a.focusing=c.contains(t.target)})`,
-        `,yt(window,"click",function(t){a.focusing=c.contains(t.target)&&!(t.target&&t.target.closest&&t.target.closest(".ws-overlay-viewport"))})`,
+        `,yt(window,"click",function(t){a.focusing=c.contains(t.target)&&!(t.target&&t.target.closest&&t.target.closest(".ws-overlay-viewport"))&&!(t.target&&t.target.closest&&t.target.closest(".x-spreadsheet-dropdown-font"))})`,
         "window click overlay guard",
+      );
+      out = replaceExact(
+        out,
+        `yt(window,"keydown",function(t){if(a.focusing){var e=t.keyCode||t.which,`,
+        `yt(window,"keydown",function(t){if(t.target&&t.target.closest&&t.target.closest(".x-spreadsheet-dropdown-font"))return;if(a.focusing){var e=t.keyCode||t.which,`,
+        "window keydown dropdown-font guard",
       );
       out = replaceExact(
         out,
@@ -266,12 +302,20 @@ function xSpreadsheetHooksPlugin(): Plugin {
         "overlayerEl mousewheel rAF",
       );
 
-      // 8. Clamp negative header drags in Selector.showAutofill and hide preview inside selection
+      // 8. Clamp negative header drags in Selector.showAutofill, dominant-axis snap, and hide preview inside selection
       out = replaceExact(
         out,
         `key:"showAutofill",value:function(t,e){if(-1!==t||-1!==e){var n=this.range,r=n.sri,i=n.sci,o=n.eri,a=n.eci,l=t,c=e,s=r-t,u=o-t,f=a-e;if(i-e>0)this.arange=new v(r,c,o,i-1);else if(s>0)this.arange=new v(l,i,r-1,a);else if(f<0)this.arange=new v(r,a+1,o,c);else{if(!(u<0))return void(this.arange=null);this.arange=new v(o+1,i,l,a)}`,
-        `key:"showAutofill",value:function(t,e){if(!0){t<0&&(t=0),e<0&&(e=0);var n=this.range,r=n.sri,i=n.sci,o=n.eri,a=n.eci,l=t,c=e,s=r-t,u=o-t,f=a-e;if(i-e>0)this.arange=new v(r,c,o,i-1);else if(s>0)this.arange=new v(l,i,r-1,a);else if(f<0)this.arange=new v(r,a+1,o,c);else{if(!(u<0))return void(this.arange=null,this.hideAutofill());this.arange=new v(o+1,i,l,a)}`,
+        `key:"showAutofill",value:function(t,e){if(!0){t<0&&(t=0),e<0&&(e=0);var n=this.range,r=n.sri,i=n.sci,o=n.eri,a=n.eci,l=t,c=e,__dr=t<r?r-t:t>o?t-o:0,__dc=e<i?i-e:e>a?e-a:0;if(0===__dr&&0===__dc)return void(this.arange=null,this.hideAutofill());if(__dr>=__dc){if(t<r)this.arange=new v(l,i,r-1,a);else this.arange=new v(o+1,i,l,a)}else{if(e<i)this.arange=new v(r,c,o,i-1);else this.arange=new v(r,a+1,o,c)}`,
         "Selector.showAutofill",
+      );
+
+      // 8b. Capture Ctrl/Alt modifier on autofill mouseup
+      out = replaceExact(
+        out,
+        `function(){c&&n.arange&&"read"!==r.settings.mode&&r.autofill(n.arange,"all",function(t){return Ga("Tip",t)})&&i.render(),n.hideAutofill()`,
+        `function(ev){if(c&&n.arange&&"read"!==r.settings.mode){__wsHooks&&(__wsHooks.autofillModifier=!!(ev&&(ev.ctrlKey||ev.altKey)));var __wsAr=n.arange;r.autofill(__wsAr,"all",function(t){return Ga("Tip",t)})&&i.render();__wsHooks&&(__wsHooks.autofillModifier=!1)}n.hideAutofill()`,
+        "hl mouseup autofill modifier",
       );
 
       // 9. Cache overlayer bounding rect, guard AutoFilter on corner click, dedupe unchanged drag (d,y), and avoid premature autofill on mousedown
@@ -280,6 +324,22 @@ function xSpreadsheetHooksPlugin(): Plugin {
         `function hl(t){var e=this,n=this.selector,r=this.data,i=this.table,o=this.sortFilter,a=t.offsetX,l=t.offsetY,c=t.target.className==="".concat(kt,"-selector-corner"),s=r.getCellRectByXY(a,l),u=s.left,f=s.top,h=s.width,p=s.height,d=s.ri,y=s.ci,v=r.autoFilter;if(v.includes(d,y)&&u+h-20<a&&f+p-20<l){var b=v.items(y,function(t,e){return r.rows.getCell(t,e)});return o.hide(),o.set(y,b,v.getFilter(y),v.getSort(y)),void o.setOffset({left:u,top:f+p+2})}t.shiftKey||(c?n.showAutofill(d,y):nl.call(this,!1,d,y),mt(window,function(t){var i=r.getCellRectByXY(t.offsetX,t.offsetY);d=i.ri,y=i.ci,c?n.showAutofill(d,y):1!==t.buttons||t.shiftKey||nl.call(e,!0,d,y,!0,!0)}`,
         `function hl(t){var e=this,n=this.selector,r=this.data,i=this.table,o=this.sortFilter,__wsOv=this.overlayerEl&&this.overlayerEl.el,__wsRect=__wsOv?__wsOv.getBoundingClientRect():null,a=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientX?t.clientX-__wsRect.left:t.offsetX,l=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientY?t.clientY-__wsRect.top:t.offsetY,c=t.target.className==="".concat(kt,"-selector-corner"),s=r.getCellRectByXY(a,l),u=s.left,f=s.top,h=s.width,p=s.height,d=s.ri,y=s.ci,__wsLastR=d,__wsLastC=y,v=r.autoFilter;if(!c&&v.includes(d,y)&&u+h-20<a&&f+p-20<l){var b=v.items(y,function(t,e){return r.rows.getCell(t,e)});return o.hide(),o.set(y,b,v.getFilter(y),v.getSort(y)),void o.setOffset({left:u,top:f+p+2})}t.shiftKey||(c?(n.arange=null,n.hideAutofill()):nl.call(this,!1,d,y),mt(window,function(t){var __wsMx=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientX?t.clientX-__wsRect.left:t.offsetX,__wsMy=__wsRect&&__wsRect.width>0&&"number"==typeof t.clientY?t.clientY-__wsRect.top:t.offsetY,i=r.getCellRectByXY(__wsMx,__wsMy);d=i.ri,y=i.ci;if(d===__wsLastR&&y===__wsLastC)return;__wsLastR=d,__wsLastC=y,c?n.showAutofill(d,y):1!==t.buttons||t.shiftKey||nl.call(e,!0,d,y,!0,!0)}`,
         "overlayerMousedown hl",
+      );
+
+      // 10. Apply cell font in Editor.setCell (non-formula cells)
+      out = replaceExact(
+        out,
+        `function dl(){var t=this.editor,e=this.data;"read"!==e.settings.mode&&(pl.call(this),t.setCell(e.getSelectedCell(),e.getSelectedValidator()),ll.call(this))}`,
+        `function dl(){var t=this.editor,e=this.data;if("read"!==e.settings.mode){pl.call(this);var _sc=e.getSelectedCell(),_st=e.getCellStyleOrDefault?e.getCellStyleOrDefault(e.selector.ri,e.selector.ci):null,_fn=_st&&_st.font&&_st.font.name,_isFormula=_sc&&"string"==typeof _sc.text&&_sc.text.trimStart().startsWith("=");t.textEl&&t.textEl.css("font-family",!_isFormula&&_fn?__wsFmtFont(_fn):"");t.setCell(_sc,e.getSelectedValidator()),ll.call(this)}}`,
+        "dl editor cell font",
+      );
+
+      // 11. Grouped, searchable, event-isolated DropdownFont
+      out = replaceExact(
+        out,
+        `var r=Te.map(function(t){return a("div","".concat(kt,"-item")).on("click",function(){n.setTitle(t.title),n.change(t)}).child(t.title)});return n=ro(this,(t=io(e)).call.apply(t,[this,Te[0].title,"160px",!0,"bottom-left"].concat(no(r))))`,
+        `var __wsList=(__wsHooks&&__wsHooks.fonts)||Te,__wsWrap=a("div","".concat(kt,"-dropdown-font")),__wsSearchWrap=a("div","ws-font-search-wrap"),__wsSearch=a("input","ws-font-search");__wsSearch.attr("type","search"),__wsSearch.attr("placeholder","Search fonts..."),__wsSearch.attr("aria-label","Search fonts"),__wsSearch.on("mousedown",function(ev){ev.stopPropagation()}).on("click",function(ev){ev.stopPropagation()}).on("keydown",function(ev){ev.stopPropagation(),"Escape"===ev.key&&n.hide()});__wsSearchWrap.child(__wsSearch);var __wsItemsBox=a("div","ws-font-items");var __wsGroupTitles={khmer:"Khmer Fonts",english:"English Fonts",system:"System Fonts"};var __wsRenderList=function(q){var _q=(q||"").trim().toLowerCase(),_src=(__wsHooks&&__wsHooks.fonts)||Te;_src=_src.filter(function(it){return!_q||(it.title||it.key||"").toLowerCase().indexOf(_q)!==-1});__wsItemsBox.html("");var _lastG=null;_src.forEach(function(it){if(it.group&&it.group!==_lastG){_lastG=it.group;__wsItemsBox.child(a("div","ws-font-group-label").child(__wsGroupTitles[it.group]||it.group))}var _el=a("div","".concat(kt,"-item")).on("mousedown",function(ev){ev.stopPropagation()}).on("click",function(ev){ev.stopPropagation(),n.setTitle(it.title),__wsHooks&&__wsHooks.onFontSelect&&__wsHooks.onFontSelect(it.key),n.change(it)}).child(it.title);_el.css("font-family",__wsFmtFont(it.key)),__wsItemsBox.child(_el)});if(0===_src.length){__wsItemsBox.child(a("div","ws-font-empty").child("No matching fonts"))}};__wsSearch.on("input",function(ev){__wsRenderList(ev.target.value)});__wsRenderList("");__wsWrap.children(__wsSearchWrap,__wsItemsBox);n=ro(this,(t=io(e)).call.apply(t,[this,__wsList[0]?__wsList[0].title:Te[0].title,"220px",!0,"bottom-left",__wsWrap]));var __wsOrigShow=n.show.bind(n);n.show=function(){__wsSearch.el.value="",__wsRenderList(""),__wsOrigShow(),setTimeout(function(){try{__wsSearch.el.focus()}catch(_e){}},0)};return n`,
+        "DropdownFont grouped searchable",
       );
 
       patched = true;
@@ -387,6 +447,19 @@ export default defineConfig({
               networkTimeoutSeconds: 3,
               matchOptions: {
                 ignoreSearch: true,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: ({ sameOrigin, url }) => sameOrigin && /\.woff2$/i.test(url.pathname),
+            handler: "CacheFirst",
+            options: {
+              cacheName: "local-fonts-cache",
+              expiration: {
+                maxEntries: 250,
               },
               cacheableResponse: {
                 statuses: [0, 200],
