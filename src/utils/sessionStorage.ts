@@ -2,18 +2,22 @@ import {
   ensureSheetDimensions,
   type ClosedSheetSnapshot,
   type PersistedSessionSnapshot,
+  type XlsxSourcePackage,
 } from "../types/spreadsheet";
 import type { MediaAsset } from "../types/workbookAssets";
 
 export const DB_NAME = "websheet-recovery-db";
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 export const STORE_NAME = "sessions";
 export const MEDIA_STORE_NAME = "media";
+export const SOURCE_STORE_NAME = "sourcePackages";
 export const ACTIVE_SESSION_KEY = "active";
 export const MAX_CLOSED_SHEETS = 15;
+export const MAX_PERSISTED_SOURCE_BYTES = 16 * 1024 * 1024; // 16 MiB
 
 interface StoredSessionRecord extends PersistedSessionSnapshot {
   mediaIds?: string[];
+  sourcePackageId?: string;
 }
 
 export interface SaveResult {
@@ -26,7 +30,10 @@ export interface SaveResult {
 let cachedDb: IDBDatabase | null = null;
 let openPromise: Promise<IDBDatabase> | null = null;
 const persistedMediaIds = new Set<string>();
+const persistedSourceIds = new Set<string>();
+const quotaSkippedSourceIds = new Set<string>();
 let mediaIdsSeeded = false;
+let sourceIdsSeeded = false;
 let inFlightSave: Promise<SaveResult> | null = null;
 let pendingSnapshot: PersistedSessionSnapshot | null = null;
 let opEpoch = 0;
@@ -52,6 +59,9 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(MEDIA_STORE_NAME)) {
         db.createObjectStore(MEDIA_STORE_NAME);
       }
+      if (!db.objectStoreNames.contains(SOURCE_STORE_NAME)) {
+        db.createObjectStore(SOURCE_STORE_NAME);
+      }
     };
 
     req.onsuccess = () => {
@@ -60,7 +70,10 @@ function openDb(): Promise<IDBDatabase> {
         cachedDb = null;
         openPromise = null;
         persistedMediaIds.clear();
+        persistedSourceIds.clear();
+        quotaSkippedSourceIds.clear();
         mediaIdsSeeded = false;
+        sourceIdsSeeded = false;
       };
       db.onversionchange = () => {
         db.close();
@@ -89,20 +102,39 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 async function ensureMediaIdsSeeded(db: IDBDatabase): Promise<void> {
-  if (mediaIdsSeeded) return;
-  const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
-    const tx = db.transaction(MEDIA_STORE_NAME, "readonly");
-    const req = tx.objectStore(MEDIA_STORE_NAME).getAllKeys();
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("Failed to read persisted media keys."));
-  });
-  persistedMediaIds.clear();
-  for (const key of keys) {
-    if (typeof key === "string") {
-      persistedMediaIds.add(key);
+  if (mediaIdsSeeded && sourceIdsSeeded) return;
+  const hasSourceStore = db.objectStoreNames.contains(SOURCE_STORE_NAME);
+  const storeNames = hasSourceStore ? [MEDIA_STORE_NAME, SOURCE_STORE_NAME] : [MEDIA_STORE_NAME];
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(storeNames, "readonly");
+    const mediaReq = tx.objectStore(MEDIA_STORE_NAME).getAllKeys();
+    let mediaKeys: IDBValidKey[] = [];
+    let sourceKeys: IDBValidKey[] = [];
+    mediaReq.onsuccess = () => {
+      mediaKeys = mediaReq.result;
+    };
+    if (hasSourceStore) {
+      const sourceReq = tx.objectStore(SOURCE_STORE_NAME).getAllKeys();
+      sourceReq.onsuccess = () => {
+        sourceKeys = sourceReq.result;
+      };
     }
-  }
-  mediaIdsSeeded = true;
+    tx.oncomplete = () => {
+      persistedMediaIds.clear();
+      for (const key of mediaKeys) {
+        if (typeof key === "string") persistedMediaIds.add(key);
+      }
+      mediaIdsSeeded = true;
+      persistedSourceIds.clear();
+      for (const key of sourceKeys) {
+        if (typeof key === "string") persistedSourceIds.add(key);
+      }
+      sourceIdsSeeded = true;
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error ?? new Error("Failed to read persisted keys."));
+    tx.onabort = () => reject(tx.error ?? new Error("Key seeding transaction aborted."));
+  });
 }
 
 /**
@@ -135,9 +167,24 @@ function putSnapshotOnDb(db: IDBDatabase, snapshot: PersistedSessionSnapshot): P
       }
     }
 
-    const tx = db.transaction([STORE_NAME, MEDIA_STORE_NAME], "readwrite");
+    const eligibleSource =
+      snapshot.xlsxSource &&
+      snapshot.xlsxSource.byteLength <= MAX_PERSISTED_SOURCE_BYTES &&
+      !quotaSkippedSourceIds.has(snapshot.xlsxSource.id)
+        ? snapshot.xlsxSource
+        : undefined;
+    const nextSourceId = eligibleSource?.id;
+    const sourceToPut =
+      eligibleSource && !persistedSourceIds.has(eligibleSource.id) ? eligibleSource : null;
+    const staleSourceIds: string[] = [];
+    for (const id of persistedSourceIds) {
+      if (id !== nextSourceId) staleSourceIds.push(id);
+    }
+
+    const tx = db.transaction([STORE_NAME, MEDIA_STORE_NAME, SOURCE_STORE_NAME], "readwrite");
     const sessionStore = tx.objectStore(STORE_NAME);
     const mediaStore = tx.objectStore(MEDIA_STORE_NAME);
+    const sourceStore = tx.objectStore(SOURCE_STORE_NAME);
 
     for (const id of addedIds) {
       const asset = snapshot.assets.media[id];
@@ -148,14 +195,28 @@ function putSnapshotOnDb(db: IDBDatabase, snapshot: PersistedSessionSnapshot): P
     for (const id of removedIds) {
       mediaStore.delete(id);
     }
+    if (sourceToPut) {
+      sourceStore.put(sourceToPut, sourceToPut.id);
+    }
+    for (const id of staleSourceIds) {
+      sourceStore.delete(id);
+    }
 
     const slimRecord: StoredSessionRecord = {
-      ...snapshot,
+      schemaVersion: snapshot.schemaVersion,
+      filename: snapshot.filename,
+      sheets: snapshot.sheets,
       assets: {
         media: {},
         overlaysBySheet: snapshot.assets.overlaysBySheet,
       },
+      activeSheetIndex: snapshot.activeSheetIndex,
+      closedSheets: snapshot.closedSheets,
+      savedAt: snapshot.savedAt,
+      hadUnsavedChanges: snapshot.hadUnsavedChanges,
       mediaIds: nextIds,
+      ...(nextSourceId ? { sourcePackageId: nextSourceId } : {}),
+      ...(snapshot.sheetStructureMutated ? { sheetStructureMutated: true } : {}),
     };
     sessionStore.put(slimRecord, ACTIVE_SESSION_KEY);
     if (typeof tx.commit === "function") {
@@ -172,6 +233,12 @@ function putSnapshotOnDb(db: IDBDatabase, snapshot: PersistedSessionSnapshot): P
       }
       for (const id of removedIds) {
         persistedMediaIds.delete(id);
+      }
+      if (sourceToPut) {
+        persistedSourceIds.add(sourceToPut.id);
+      }
+      for (const id of staleSourceIds) {
+        persistedSourceIds.delete(id);
       }
       resolve();
     };
@@ -229,47 +296,78 @@ async function runSave(snapshot: PersistedSessionSnapshot, epoch: number): Promi
   try {
     const db = cachedDb ?? (await openDb());
     if (epoch !== opEpoch) return { ok: false };
-    if (!mediaIdsSeeded) {
+    if (!mediaIdsSeeded || !sourceIdsSeeded) {
       await ensureMediaIdsSeeded(db);
     }
     if (epoch !== opEpoch) return { ok: false };
     await putSnapshotOnDb(db, snapshot);
     return { ok: true };
   } catch (err) {
-    if (isQuotaError(err) && snapshot.closedSheets.length > 0) {
-      try {
-        const db = cachedDb ?? (await openDb());
-        if (epoch !== opEpoch) return { ok: false };
-        if (!mediaIdsSeeded) {
-          await ensureMediaIdsSeeded(db);
+    if (isQuotaError(err)) {
+      const db = cachedDb ?? (await openDb());
+      if (epoch !== opEpoch) return { ok: false };
+      if (!mediaIdsSeeded || !sourceIdsSeeded) {
+        await ensureMediaIdsSeeded(db);
+      }
+
+      // Escalation 1: Drop cached original .xlsx bytes first (preserving closed-sheet undo history)
+      if (
+        snapshot.xlsxSource &&
+        snapshot.xlsxSource.byteLength <= MAX_PERSISTED_SOURCE_BYTES &&
+        !quotaSkippedSourceIds.has(snapshot.xlsxSource.id)
+      ) {
+        quotaSkippedSourceIds.add(snapshot.xlsxSource.id);
+        try {
+          await putSnapshotOnDb(db, { ...snapshot, xlsxSource: undefined });
+          return {
+            ok: true,
+            quotaWarning:
+              "Browser storage is nearly full. The original .xlsx cache was skipped for recovery; your workbook data is saved.",
+          };
+        } catch (retrySourceErr) {
+          if (!isQuotaError(retrySourceErr)) {
+            return {
+              ok: false,
+              quotaWarning:
+                "Browser storage quota exceeded. Auto-save could not store this snapshot locally.",
+              ...errorMeta(retrySourceErr),
+            };
+          }
         }
-        const referenced = collectReferencedMediaIds(snapshot);
-        const prunedMedia: Record<string, MediaAsset> = {};
-        for (const [id, asset] of Object.entries(snapshot.assets.media)) {
-          if (referenced.has(id)) prunedMedia[id] = asset;
+      }
+
+      // Escalation 2: Trim closed-sheet undo history & orphaned media
+      if (snapshot.closedSheets.length > 0) {
+        try {
+          const referenced = collectReferencedMediaIds(snapshot);
+          const prunedMedia: Record<string, MediaAsset> = {};
+          for (const [id, asset] of Object.entries(snapshot.assets.media)) {
+            if (referenced.has(id)) prunedMedia[id] = asset;
+          }
+          const trimmedSnapshot: PersistedSessionSnapshot = {
+            ...snapshot,
+            xlsxSource: undefined,
+            assets: {
+              media: prunedMedia,
+              overlaysBySheet: snapshot.assets.overlaysBySheet,
+            },
+            closedSheets: [],
+          };
+          await putSnapshotOnDb(db, trimmedSnapshot);
+          return {
+            ok: true,
+            quotaWarning:
+              "Browser storage is nearly full. Closed-sheet undo history was trimmed to preserve your active workbook.",
+          };
+        } catch (retryErr) {
+          console.warn("[sessionStorage] Quota retry failed:", retryErr);
+          return {
+            ok: false,
+            quotaWarning:
+              "Browser storage quota exceeded. Auto-save could not store this snapshot locally.",
+            ...errorMeta(retryErr),
+          };
         }
-        const trimmedSnapshot: PersistedSessionSnapshot = {
-          ...snapshot,
-          assets: {
-            media: prunedMedia,
-            overlaysBySheet: snapshot.assets.overlaysBySheet,
-          },
-          closedSheets: [],
-        };
-        await putSnapshotOnDb(db, trimmedSnapshot);
-        return {
-          ok: true,
-          quotaWarning:
-            "Browser storage is nearly full. Closed-sheet undo history was trimmed to preserve your active workbook.",
-        };
-      } catch (retryErr) {
-        console.warn("[sessionStorage] Quota retry failed:", retryErr);
-        return {
-          ok: false,
-          quotaWarning:
-            "Browser storage quota exceeded. Auto-save could not store this snapshot locally.",
-          ...errorMeta(retryErr),
-        };
       }
     }
     if (!isQuotaError(err)) {
@@ -395,6 +493,40 @@ export async function loadSessionSnapshot(): Promise<PersistedSessionSnapshot | 
       overlaysBySheet: val.assets?.overlaysBySheet ?? {},
     };
 
+    let hydratedSource: XlsxSourcePackage | undefined;
+    if (
+      typeof val.sourcePackageId === "string" &&
+      db.objectStoreNames.contains(SOURCE_STORE_NAME)
+    ) {
+      try {
+        const rawSrc = await new Promise<unknown>((resolve, reject) => {
+          const tx = db.transaction(SOURCE_STORE_NAME, "readonly");
+          const req = tx.objectStore(SOURCE_STORE_NAME).get(val.sourcePackageId!);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error ?? new Error("Failed to read source package."));
+        });
+        if (
+          rawSrc &&
+          typeof rawSrc === "object" &&
+          typeof (rawSrc as XlsxSourcePackage).id === "string" &&
+          (rawSrc as XlsxSourcePackage).bytes instanceof Uint8Array &&
+          Array.isArray((rawSrc as XlsxSourcePackage).sheetManifest) &&
+          Array.isArray((rawSrc as XlsxSourcePackage).baselineSheets)
+        ) {
+          hydratedSource = rawSrc as XlsxSourcePackage;
+          persistedSourceIds.clear();
+          persistedSourceIds.add(hydratedSource.id);
+        } else {
+          persistedSourceIds.clear();
+        }
+        sourceIdsSeeded = true;
+      } catch (srcErr) {
+        console.warn("[sessionStorage] Failed to hydrate source package:", srcErr);
+        persistedSourceIds.clear();
+        sourceIdsSeeded = false;
+      }
+    }
+
     return {
       schemaVersion: val.schemaVersion,
       filename: val.filename,
@@ -404,6 +536,8 @@ export async function loadSessionSnapshot(): Promise<PersistedSessionSnapshot | 
       closedSheets: repairClosedSheets(val.closedSheets),
       savedAt: val.savedAt,
       hadUnsavedChanges: val.hadUnsavedChanges,
+      ...(hydratedSource ? { xlsxSource: hydratedSource } : {}),
+      ...(val.sheetStructureMutated ? { sheetStructureMutated: true } : {}),
     };
   } catch (err) {
     console.warn("[sessionStorage] Failed to load session snapshot:", err);
@@ -412,8 +546,8 @@ export async function loadSessionSnapshot(): Promise<PersistedSessionSnapshot | 
 }
 
 /**
- * Clears the stored session snapshot and media store. Never throws; if clearing fails
- * (e.g. corrupted DB), closes the handle and deletes the entire database.
+ * Clears the stored session snapshot, media store, and sourcePackages store. Never throws;
+ * if clearing fails (e.g. corrupted DB), closes the handle and deletes the entire database.
  */
 export async function clearSessionSnapshot(): Promise<void> {
   opEpoch += 1;
@@ -428,20 +562,32 @@ export async function clearSessionSnapshot(): Promise<void> {
 
   try {
     const db = cachedDb ?? (await openDb());
+    const stores = db.objectStoreNames.contains(SOURCE_STORE_NAME)
+      ? [STORE_NAME, MEDIA_STORE_NAME, SOURCE_STORE_NAME]
+      : [STORE_NAME, MEDIA_STORE_NAME];
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_NAME, MEDIA_STORE_NAME], "readwrite");
+      const tx = db.transaction(stores, "readwrite");
       tx.objectStore(STORE_NAME).delete(ACTIVE_SESSION_KEY);
       tx.objectStore(MEDIA_STORE_NAME).clear();
+      if (stores.includes(SOURCE_STORE_NAME)) {
+        tx.objectStore(SOURCE_STORE_NAME).clear();
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("Failed to clear session snapshot."));
       tx.onabort = () => reject(tx.error ?? new Error("Clear session transaction aborted."));
     });
     persistedMediaIds.clear();
+    persistedSourceIds.clear();
+    quotaSkippedSourceIds.clear();
     mediaIdsSeeded = true;
+    sourceIdsSeeded = true;
   } catch (err) {
     console.warn("[sessionStorage] Clear failed, deleting DB:", err);
     persistedMediaIds.clear();
+    persistedSourceIds.clear();
+    quotaSkippedSourceIds.clear();
     mediaIdsSeeded = false;
+    sourceIdsSeeded = false;
     try {
       if (cachedDb) {
         cachedDb.close();

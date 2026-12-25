@@ -79,7 +79,7 @@ function detectImageFormat(
   return null;
 }
 
-function resolveRelTarget(baseDir: string, target: string): string | null {
+export function resolveRelTarget(baseDir: string, target: string): string | null {
   if (!target || target.includes("\0") || target.includes("\\")) return null;
   const combined = target.startsWith("/") ? target : `${baseDir}/${target}`;
   const segments: string[] = [];
@@ -247,7 +247,7 @@ export async function fileToValidatedMediaAsset(
 // Pure XML Helpers (localName-tolerant reads, template escapeXml writes)
 // ============================================================================
 
-function escapeXml(str: string): string {
+export function escapeXml(str: string): string {
   return str
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -256,7 +256,7 @@ function escapeXml(str: string): string {
     .replace(/'/g, "&apos;");
 }
 
-function parseXml(xmlText: string): Document | null {
+export function parseXml(xmlText: string): Document | null {
   if (typeof DOMParser === "undefined") return null;
   try {
     const parser = new DOMParser();
@@ -285,7 +285,7 @@ function canUseWildcardNs(): boolean {
   return supportsWildcardNs;
 }
 
-function getByLocalName(root: Document | Element, localName: string): Element[] {
+export function getByLocalName(root: Document | Element, localName: string): Element[] {
   if (canUseWildcardNs()) {
     return Array.from(root.getElementsByTagNameNS("*", localName));
   }
@@ -302,7 +302,7 @@ function getByLocalName(root: Document | Element, localName: string): Element[] 
   return out;
 }
 
-function firstChildLocal(parent: Element, localName: string): Element | null {
+export function firstChildLocal(parent: Element, localName: string): Element | null {
   for (let i = 0; i < parent.children.length; i++) {
     const child = parent.children[i];
     if (child.localName === localName || child.tagName.endsWith(`:${localName}`)) {
@@ -312,7 +312,7 @@ function firstChildLocal(parent: Element, localName: string): Element | null {
   return null;
 }
 
-function getAttrLocal(el: Element, localName: string): string | null {
+export function getAttrLocal(el: Element, localName: string): string | null {
   const direct = el.getAttribute(localName);
   if (direct !== null) return direct;
   for (let i = 0; i < el.attributes.length; i++) {
@@ -324,9 +324,9 @@ function getAttrLocal(el: Element, localName: string): string | null {
   return null;
 }
 
-type CfbContainer = ReturnType<typeof XLSX.CFB.read>;
+export type CfbContainer = ReturnType<typeof XLSX.CFB.read>;
 
-function readCfbText(cfb: CfbContainer, path: string): string | null {
+export function readCfbText(cfb: CfbContainer, path: string): string | null {
   const entry = XLSX.CFB.find(cfb, path);
   if (!entry || !entry.content) return null;
   const bytes =
@@ -334,7 +334,7 @@ function readCfbText(cfb: CfbContainer, path: string): string | null {
   return decoder.decode(bytes);
 }
 
-function readCfbBytes(cfb: CfbContainer, path: string): Uint8Array | null {
+export function readCfbBytes(cfb: CfbContainer, path: string): Uint8Array | null {
   const entry = XLSX.CFB.find(cfb, path);
   if (!entry || !entry.content) return null;
   return entry.content instanceof Uint8Array
@@ -342,7 +342,7 @@ function readCfbBytes(cfb: CfbContainer, path: string): Uint8Array | null {
     : new Uint8Array(entry.content as number[]);
 }
 
-function parseRelsMap(
+export function parseRelsMap(
   cfb: CfbContainer,
   relsPath: string,
 ): Map<string, { target: string; type: string }> {
@@ -1028,13 +1028,86 @@ function hexToRgb6(color: string, fallback = "FFFFFF"): string {
   return m ? m[1].toUpperCase() : fallback;
 }
 
-function buildDrawingXml(
+/**
+ * Resolves all workbook sheets and their leading-slash CFB worksheet + rels paths.
+ */
+export function resolveWorkbookSheetPaths(cfb: CfbContainer): Array<{
+  name: string;
+  sheetId: string;
+  rId: string;
+  sheetPath: string;
+  relsPath: string;
+}> {
+  const out: Array<{
+    name: string;
+    sheetId: string;
+    rId: string;
+    sheetPath: string;
+    relsPath: string;
+  }> = [];
+  const wbRels = parseRelsMap(cfb, "/xl/_rels/workbook.xml.rels");
+  const wbXmlText = readCfbText(cfb, "/xl/workbook.xml");
+  if (!wbXmlText) return out;
+  const wbDoc = parseXml(wbXmlText);
+  if (!wbDoc) return out;
+  for (const sheetEl of getByLocalName(wbDoc, "sheet")) {
+    const name = sheetEl.getAttribute("name");
+    const sheetId = sheetEl.getAttribute("sheetId") ?? "";
+    const rId = getAttrLocal(sheetEl, "id");
+    if (!name || !rId || !wbRels.has(rId)) continue;
+    const sheetPath = resolveRelTarget("/xl", wbRels.get(rId)!.target);
+    if (!sheetPath) continue;
+    const slashIdx = sheetPath.lastIndexOf("/");
+    const sheetDir = sheetPath.slice(0, slashIdx);
+    const sheetFile = sheetPath.slice(slashIdx + 1);
+    out.push({
+      name,
+      sheetId,
+      rId,
+      sheetPath,
+      relsPath: `${sheetDir}/_rels/${sheetFile}.rels`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Scans `cfb.FullPaths` (skipping internal `\x01` markers) for next non-colliding
+ * media and drawing file indices.
+ */
+export function allocateNextMediaAndDrawingIndices(cfb: CfbContainer): {
+  nextMediaIndex: number;
+  nextDrawingIndex: number;
+} {
+  let maxMedia = 0;
+  let maxDrawing = 0;
+  for (const fullPath of cfb.FullPaths || []) {
+    if (!fullPath || fullPath.includes("\x01")) continue;
+    const mMatch = /\/xl\/media\/image(\d+)\.[^/]+$/i.exec(fullPath);
+    if (mMatch) {
+      const n = parseInt(mMatch[1], 10);
+      if (n > maxMedia) maxMedia = n;
+    }
+    const dMatch = /\/xl\/drawings\/drawing(\d+)\.xml$/i.exec(fullPath);
+    if (dMatch) {
+      const n = parseInt(dMatch[1], 10);
+      if (n > maxDrawing) maxDrawing = n;
+    }
+  }
+  return { nextMediaIndex: maxMedia + 1, nextDrawingIndex: maxDrawing + 1 };
+}
+
+/**
+ * Builds `<xdr:oneCellAnchor>` XML fragments for floating images & textboxes.
+ */
+export function buildDrawingAnchorsXml(
   overlays: ReadonlyArray<SheetOverlayObject>,
   assetIdToRid: ReadonlyMap<string, string>,
+  startShapeId = 2,
 ): string {
-  const items = overlays
+  return overlays
     .map((item, idx) => {
-      const idNum = idx + 2;
+      const idNum = startShapeId + idx;
       const fromXml = `<xdr:from><xdr:col>${item.from.col}</xdr:col><xdr:colOff>${pxToEmu(item.from.colOffPx)}</xdr:colOff><xdr:row>${item.from.row}</xdr:row><xdr:rowOff>${pxToEmu(item.from.rowOffPx)}</xdr:rowOff></xdr:from>`;
       const extXml = `<xdr:ext cx="${pxToEmu(item.widthPx)}" cy="${pxToEmu(item.heightPx)}"/>`;
 
@@ -1047,7 +1120,7 @@ function buildDrawingXml(
       const bgHex = hexToRgb6(item.style.bgColor, "FFFFFF");
       const borderHex = hexToRgb6(item.style.borderColor, "D4D4D8");
       const textHex = hexToRgb6(item.style.textColor, "27272A");
-      const fontSz = Math.round(item.style.fontSizePx * 75); // px -> hundredths of pt (approx)
+      const fontSz = Math.round(item.style.fontSizePx * 75);
       const bold = item.style.fontWeight >= 600 ? ` b="1"` : "";
       const alignMap: Record<string, string> = { left: "l", center: "ctr", right: "r" };
       const algn = alignMap[item.style.textAlign] || "l";
@@ -1066,19 +1139,35 @@ function buildDrawingXml(
       return `<xdr:oneCellAnchor>${fromXml}${extXml}<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="${idNum}" name="Textbox ${idx + 1}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${pxToEmu(item.widthPx)}" cy="${pxToEmu(item.heightPx)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:ln w="${Math.round(item.style.borderWidth * 9525)}"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:ln></xdr:spPr><xdr:txBody><a:bodyPr wrap="square" rtlCol="0"/><a:lstStyle/>${paragraphs}</xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor>`;
     })
     .join("");
+}
 
+export function buildDrawingXml(
+  overlays: ReadonlyArray<SheetOverlayObject>,
+  assetIdToRid: ReadonlyMap<string, string>,
+): string {
+  const items = buildDrawingAnchorsXml(overlays, assetIdToRid, 2);
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${items}</xdr:wsDr>`;
 }
 
-function appendRelsEntries(xmlText: string | null, newEntries: ReadonlyArray<string>): string {
+export function appendRelsEntries(
+  xmlText: string | null,
+  newEntries: ReadonlyArray<string>,
+): string {
   if (newEntries.length === 0 && xmlText) return xmlText;
   const base =
     xmlText ??
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`;
-  return base.replace("</Relationships>", `${newEntries.join("")}</Relationships>`);
+  if (base.includes("</Relationships>")) {
+    return base.replace("</Relationships>", `${newEntries.join("")}</Relationships>`);
+  }
+  // Handle self-closing <Relationships .../>
+  return base.replace(
+    /<Relationships([^>]*)\/>/,
+    `<Relationships$1>${newEntries.join("")}</Relationships>`,
+  );
 }
 
-function ensureWorksheetNsR(xml: string): string {
+export function ensureWorksheetNsR(xml: string): string {
   if (xml.includes("xmlns:r=")) return xml;
   return xml.replace(
     "<worksheet ",
@@ -1087,16 +1176,485 @@ function ensureWorksheetNsR(xml: string): string {
 }
 
 /**
- * Inserts `<drawing r:id="..."/>` in strict OOXML schema order:
- * after mergeCells / pageMargins / pageSetup, before extLst / closing worksheet.
+ * Inserts `<drawing r:id="..."/>` in strict OOXML `CT_Worksheet` schema order:
+ * before `<legacyDrawing>`, `<legacyDrawingHF>`, `<picture>`, `<oleObjects>`,
+ * `<controls>`, `<webPublishItems>`, `<tableParts>`, `<extLst>`, or `</worksheet>`.
  */
-function insertDrawingElement(xml: string, rid: string): string {
+export function insertDrawingElement(xml: string, rid: string): string {
   const tag = `<drawing r:id="${rid}"/>`;
-  const extIdx = xml.indexOf("<extLst");
-  if (extIdx !== -1) {
-    return xml.slice(0, extIdx) + tag + xml.slice(extIdx);
+  const anchors = [
+    "<legacyDrawingHF",
+    "<legacyDrawing",
+    "<picture",
+    "<oleObjects",
+    "<controls",
+    "<webPublishItems",
+    "<tableParts",
+    "<extLst",
+  ];
+  let bestIdx = -1;
+  for (const anchor of anchors) {
+    const idx = xml.indexOf(anchor);
+    if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+      bestIdx = idx;
+    }
+  }
+  if (bestIdx !== -1) {
+    return xml.slice(0, bestIdx) + tag + xml.slice(bestIdx);
   }
   return xml.replace("</worksheet>", `${tag}</worksheet>`);
+}
+
+/**
+ * Unions `[minRow..maxRow, minCol..maxCol]` with existing `<dimension ref="..."/>`
+ * or inserts it in strict `CT_Worksheet` order before `<sheetViews>`/`<sheetData>`.
+ */
+export function expandWorksheetDimensionRef(
+  sheetXml: string,
+  maxRow: number,
+  maxCol: number,
+  minRow = 0,
+  minCol = 0,
+): string {
+  const dimMatch = /<dimension\s+ref="([^"]+)"\s*\/>/.exec(sheetXml);
+  if (dimMatch) {
+    try {
+      const existing = XLSX.utils.decode_range(dimMatch[1]);
+      const next = {
+        s: { r: Math.min(existing.s.r, minRow), c: Math.min(existing.s.c, minCol) },
+        e: { r: Math.max(existing.e.r, maxRow), c: Math.max(existing.e.c, maxCol) },
+      };
+      const nextRef = XLSX.utils.encode_range(next);
+      return sheetXml.replace(dimMatch[0], `<dimension ref="${nextRef}"/>`);
+    } catch {
+      return sheetXml;
+    }
+  }
+  const ref = XLSX.utils.encode_range({
+    s: { r: Math.max(0, minRow), c: Math.max(0, minCol) },
+    e: { r: Math.max(0, maxRow), c: Math.max(0, maxCol) },
+  });
+  const tag = `<dimension ref="${ref}"/>`;
+  for (const anchor of ["<sheetViews", "<sheetFormatPr", "<cols", "<sheetData"]) {
+    const idx = sheetXml.indexOf(anchor);
+    if (idx !== -1) {
+      return sheetXml.slice(0, idx) + tag + sheetXml.slice(idx);
+    }
+  }
+  return sheetXml;
+}
+
+/**
+ * Clones base `<xf>` and base `<font>` entries inside `/xl/styles.xml`, preserving
+ * untouched Excel fills, borders, number formats, colors, and alignments while
+ * applying explicit `XSpreadsheetStyle` overrides.
+ */
+export function mergeCustomStylesIntoStylesXml(
+  existingStylesXml: string | null,
+  requests: ReadonlyArray<{ baseXfIdx?: number; style: XSpreadsheetStyle }>,
+): { stylesXml: string; resolvedXfIndices: number[] } {
+  let xml =
+    existingStylesXml ??
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>`;
+
+  if (requests.length === 0) {
+    return { stylesXml: xml, resolvedXfIndices: [] };
+  }
+
+  const fontsMatch = /<fonts([^>]*)>([\s\S]*?)<\/fonts>/.exec(xml);
+  const fillsMatch = /<fills([^>]*)>([\s\S]*?)<\/fills>/.exec(xml);
+  const xfsMatch = /<cellXfs([^>]*)>([\s\S]*?)<\/cellXfs>/.exec(xml);
+  if (!fontsMatch || !xfsMatch) {
+    return { stylesXml: xml, resolvedXfIndices: requests.map((r) => r.baseXfIdx ?? 0) };
+  }
+
+  const existingFonts = fontsMatch[2].match(/<font\b[\s\S]*?<\/font>|<font\b[^>]*\/>/g) ?? [];
+  const existingFills = fillsMatch
+    ? (fillsMatch[2].match(/<fill\b[\s\S]*?<\/fill>|<fill\b[^>]*\/>/g) ?? [])
+    : [];
+  const existingXfs = xfsMatch[2].match(/<xf\b[\s\S]*?<\/xf>|<xf\b[^>]*\/>/g) ?? [];
+
+  const newFontsXml: string[] = [];
+  const newFillsXml: string[] = [];
+  const newXfsXml: string[] = [];
+  const fontDedup = new Map<string, number>();
+  const fillDedup = new Map<string, number>();
+  const xfDedup = new Map<string, number>();
+  const resolvedXfIndices: number[] = [];
+
+  for (const req of requests) {
+    const baseXfIdx =
+      req.baseXfIdx !== undefined && req.baseXfIdx >= 0 && req.baseXfIdx < existingXfs.length
+        ? req.baseXfIdx
+        : 0;
+    const baseXfRaw =
+      existingXfs[baseXfIdx] ?? `<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>`;
+    const baseFontId = parseInt(/\bfontId="(\d+)"/.exec(baseXfRaw)?.[1] ?? "0", 10);
+    const baseFillId = parseInt(/\bfillId="(\d+)"/.exec(baseXfRaw)?.[1] ?? "0", 10);
+    const s = req.style;
+    const f = s.font;
+
+    // 1. Font clone + override
+    let nextFontId = baseFontId;
+    if (f || s.strike !== undefined || s.underline !== undefined || s.color) {
+      const baseFontXml =
+        existingFonts[baseFontId] ?? `<font><sz val="11"/><name val="Calibri"/></font>`;
+      let inner = baseFontXml.replace(/^<font\b[^>]*>/, "").replace(/<\/font>$/, "");
+      if (baseFontXml.endsWith("/>")) inner = "";
+
+      if (f?.name) {
+        const safeName = sanitizeFontFamily(f.name);
+        if (safeName) {
+          inner = /<name\b[^>]*\/>/.test(inner)
+            ? inner.replace(/<name\b[^>]*\/>/, `<name val="${escapeXml(safeName)}"/>`)
+            : `${inner}<name val="${escapeXml(safeName)}"/>`;
+        }
+      }
+      if (f?.size && f.size > 0) {
+        inner = /<sz\b[^>]*\/>/.test(inner)
+          ? inner.replace(/<sz\b[^>]*\/>/, `<sz val="${f.size}"/>`)
+          : `<sz val="${f.size}"/>${inner}`;
+      }
+      if (f?.bold !== undefined) {
+        inner = inner.replace(/<b\b[^>]*\/>/g, "");
+        if (f.bold) inner = `<b/>${inner}`;
+      }
+      if (f?.italic !== undefined) {
+        inner = inner.replace(/<i\b[^>]*\/>/g, "");
+        if (f.italic) inner = `<i/>${inner}`;
+      }
+      if (s.strike !== undefined) {
+        inner = inner.replace(/<strike\b[^>]*\/>/g, "");
+        if (s.strike) inner = `<strike/>${inner}`;
+      }
+      if (s.underline !== undefined) {
+        inner = inner.replace(/<u\b[^>]*\/>/g, "");
+        if (s.underline) inner = `<u/>${inner}`;
+      }
+      if (s.color) {
+        const colorHex = `FF${hexToRgb6(s.color, "000000")}`;
+        inner = inner.replace(/<color\b[^>]*\/>/g, "");
+        inner = `${inner}<color rgb="${colorHex}"/>`;
+      }
+
+      const fontXml = `<font>${inner}</font>`;
+      const cachedFont = fontDedup.get(fontXml);
+      if (cachedFont !== undefined) {
+        nextFontId = cachedFont;
+      } else {
+        nextFontId = existingFonts.length + newFontsXml.length;
+        newFontsXml.push(fontXml);
+        fontDedup.set(fontXml, nextFontId);
+      }
+    }
+
+    // 2. Fill override
+    let nextFillId = baseFillId;
+    if (s.bgcolor && fillsMatch) {
+      const bgHex = `FF${hexToRgb6(s.bgcolor, "FFFFFF")}`;
+      const fillXml = `<fill><patternFill patternType="solid"><fgColor rgb="${bgHex}"/><bgColor indexed="64"/></patternFill></fill>`;
+      const cachedFill = fillDedup.get(fillXml);
+      if (cachedFill !== undefined) {
+        nextFillId = cachedFill;
+      } else {
+        nextFillId = existingFills.length + newFillsXml.length;
+        newFillsXml.push(fillXml);
+        fillDedup.set(fillXml, nextFillId);
+      }
+    }
+
+    // 3. Clone <xf> attrs & apply overrides
+    const openMatch = /^<xf\b([^>]*?)(\/?)>/.exec(baseXfRaw);
+    let attrs = openMatch ? openMatch[1] : ' numFmtId="0" fontId="0" fillId="0" borderId="0"';
+    let xfInner =
+      openMatch && openMatch[2] === "/"
+        ? ""
+        : baseXfRaw.replace(/^<xf\b[^>]*>/, "").replace(/<\/xf>$/, "");
+
+    const setAttr = (name: string, val: string) => {
+      const re = new RegExp(`\\b${name}="[^"]*"`);
+      attrs = re.test(attrs) ? attrs.replace(re, `${name}="${val}"`) : `${attrs} ${name}="${val}"`;
+    };
+    setAttr("fontId", String(nextFontId));
+    if (nextFontId !== baseFontId) setAttr("applyFont", "1");
+    setAttr("fillId", String(nextFillId));
+    if (nextFillId !== baseFillId) setAttr("applyFill", "1");
+
+    if (s.align || s.valign || s.textwrap !== undefined) {
+      const alignMap: Record<string, string> = { left: "left", center: "center", right: "right" };
+      const valignMap: Record<string, string> = { top: "top", middle: "center", bottom: "bottom" };
+      const existingAlign = /<alignment\b[^>]*\/>/.exec(xfInner)?.[0] ?? "<alignment/>";
+      let aAttrs = existingAlign.replace(/^<alignment/, "").replace(/\/>$/, "");
+      const setAlignAttr = (name: string, val: string) => {
+        const re = new RegExp(`\\b${name}="[^"]*"`);
+        aAttrs = re.test(aAttrs)
+          ? aAttrs.replace(re, `${name}="${val}"`)
+          : `${aAttrs} ${name}="${val}"`;
+      };
+      if (s.align && alignMap[s.align]) setAlignAttr("horizontal", alignMap[s.align]);
+      if (s.valign && valignMap[s.valign]) setAlignAttr("vertical", valignMap[s.valign]);
+      if (s.textwrap !== undefined) setAlignAttr("wrapText", s.textwrap ? "1" : "0");
+      const nextAlignEl = `<alignment${aAttrs}/>`;
+      xfInner = /<alignment\b[^>]*\/>/.test(xfInner)
+        ? xfInner.replace(/<alignment\b[^>]*\/>/, nextAlignEl)
+        : `${xfInner}${nextAlignEl}`;
+      setAttr("applyAlignment", "1");
+    }
+
+    const xfXml = xfInner ? `<xf${attrs}>${xfInner}</xf>` : `<xf${attrs}/>`;
+    const cachedXf = xfDedup.get(xfXml);
+    if (cachedXf !== undefined) {
+      resolvedXfIndices.push(cachedXf);
+    } else {
+      const idx = existingXfs.length + newXfsXml.length;
+      newXfsXml.push(xfXml);
+      xfDedup.set(xfXml, idx);
+      resolvedXfIndices.push(idx);
+    }
+  }
+
+  if (newFontsXml.length > 0) {
+    const totalFonts = existingFonts.length + newFontsXml.length;
+    xml = xml.replace(/<fonts([^>]*)>([\s\S]*?)<\/fonts>/, (_m, attrs: string, inner: string) => {
+      const nextAttrs = /\bcount="\d+"/.test(attrs)
+        ? attrs.replace(/\bcount="\d+"/, `count="${totalFonts}"`)
+        : `${attrs} count="${totalFonts}"`;
+      return `<fonts${nextAttrs}>${inner}${newFontsXml.join("")}</fonts>`;
+    });
+  }
+  if (newFillsXml.length > 0 && fillsMatch) {
+    const totalFills = existingFills.length + newFillsXml.length;
+    xml = xml.replace(/<fills([^>]*)>([\s\S]*?)<\/fills>/, (_m, attrs: string, inner: string) => {
+      const nextAttrs = /\bcount="\d+"/.test(attrs)
+        ? attrs.replace(/\bcount="\d+"/, `count="${totalFills}"`)
+        : `${attrs} count="${totalFills}"`;
+      return `<fills${nextAttrs}>${inner}${newFillsXml.join("")}</fills>`;
+    });
+  }
+  if (newXfsXml.length > 0) {
+    const totalXfs = existingXfs.length + newXfsXml.length;
+    xml = xml.replace(
+      /<cellXfs([^>]*)>([\s\S]*?)<\/cellXfs>/,
+      (_m, attrs: string, inner: string) => {
+        const nextAttrs = /\bcount="\d+"/.test(attrs)
+          ? attrs.replace(/\bcount="\d+"/, `count="${totalXfs}"`)
+          : `${attrs} count="${totalXfs}"`;
+        return `<cellXfs${nextAttrs}>${inner}${newXfsXml.join("")}</cellXfs>`;
+      },
+    );
+  }
+
+  return { stylesXml: xml, resolvedXfIndices };
+}
+
+/**
+ * Injects Excel 365 richData in-cell image parts into a CFB container.
+ * Coexists with existing `XLDAPR` `/xl/metadata.xml` by declaring `xmlns:xlrd`,
+ * computing `nextTypeIdx`, and inserting `<valueMetadata>` before `<extLst>`.
+ */
+export function injectRichDataIntoCfb(
+  cfb: CfbContainer,
+  sheets: XSpreadsheetData,
+  assets: WorkbookAssets,
+  options?: {
+    startMediaIndex?: number;
+    sheetPathsByIndex?: ReadonlyMap<number, string>;
+  },
+): {
+  conflict?: boolean;
+  addedExts: Set<ImageExt>;
+  addedOverrides: Array<{ partName: string; contentType: string }>;
+} {
+  const addedExts = new Set<ImageExt>();
+  const addedOverrides: Array<{ partName: string; contentType: string }> = [];
+
+  const inCellEntries: Array<{ sheetIdx: number; row: number; col: number; assetId: string }> = [];
+  sheets.forEach((sheet, sheetIdx) => {
+    for (const rKey of Object.keys(sheet.rows || {})) {
+      const r = parseInt(rKey, 10);
+      if (Number.isNaN(r)) continue;
+      const row = sheet.rows[r];
+      if (!row?.cells) continue;
+      for (const cKey of Object.keys(row.cells)) {
+        const c = parseInt(cKey, 10);
+        if (Number.isNaN(c)) continue;
+        const img = row.cells[c]?.image;
+        if (img?.assetId && assets.media[img.assetId]) {
+          inCellEntries.push({ sheetIdx, row: r, col: c, assetId: img.assetId });
+        }
+      }
+    }
+  });
+
+  if (inCellEntries.length === 0) {
+    return { addedExts, addedOverrides };
+  }
+
+  const existingMeta = readCfbText(cfb, "/xl/metadata.xml");
+  if (existingMeta && existingMeta.includes("<valueMetadata")) {
+    return { conflict: true, addedExts, addedOverrides };
+  }
+
+  let mediaCounter =
+    options?.startMediaIndex ?? allocateNextMediaAndDrawingIndices(cfb).nextMediaIndex;
+  const richMediaOrder: string[] = [];
+  const assetIdToLocalIdx = new Map<string, number>();
+
+  for (const entry of inCellEntries) {
+    if (!assetIdToLocalIdx.has(entry.assetId)) {
+      const asset = assets.media[entry.assetId];
+      if (!asset) continue;
+      const mediaName = `image${mediaCounter++}.${asset.ext}`;
+      addedExts.add(asset.ext);
+      XLSX.CFB.utils.cfb_add(cfb, `/xl/media/${mediaName}`, asset.bytes);
+      assetIdToLocalIdx.set(entry.assetId, richMediaOrder.length);
+      richMediaOrder.push(mediaName);
+    }
+  }
+
+  const rvRelEntries = richMediaOrder
+    .map(
+      (m, i) =>
+        `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${m}"/>`,
+    )
+    .join("");
+  const richValueRelRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rvRelEntries}</Relationships>`;
+  const richValueRel = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><richValueRels xmlns="http://schemas.microsoft.com/office/spreadsheetml/2022/richvaluerel" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${richMediaOrder.map((_, i) => `<rel r:id="rId${i + 1}"/>`).join("")}</richValueRels>`;
+  const rvStruct = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rvStructures xmlns="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata" count="1"><s t="_localImage"><k n="_rvRel:LocalImageIdentifier" t="i"/></s></rvStructures>`;
+  const rvData = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><rvData xmlns="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata" count="${richMediaOrder.length}">${richMediaOrder.map((_, i) => `<rv s="0"><v>${i}</v></rv>`).join("")}</rvData>`;
+
+  let metadataXml: string;
+  if (existingMeta) {
+    let nextMeta = existingMeta;
+    if (!nextMeta.includes("xmlns:xlrd=")) {
+      nextMeta = nextMeta.replace(
+        "<metadata ",
+        `<metadata xmlns:xlrd="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata" `,
+      );
+    }
+    const existingTypesCount = parseInt(
+      /<metadataTypes\b[^>]*\bcount="(\d+)"/.exec(nextMeta)?.[1] ?? "0",
+      10,
+    );
+    const nextTypeIdx = existingTypesCount + 1;
+    const newTypeEl = `<metadataType name="XLRICHVALUE" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1"/>`;
+    nextMeta = nextMeta.replace(
+      /<metadataTypes([^>]*)>([\s\S]*?)<\/metadataTypes>/,
+      (_m, attrs: string, inner: string) => {
+        const nextAttrs = /\bcount="\d+"/.test(attrs)
+          ? attrs.replace(/\bcount="\d+"/, `count="${nextTypeIdx}"`)
+          : `${attrs} count="${nextTypeIdx}"`;
+        return `<metadataTypes${nextAttrs}>${inner}${newTypeEl}</metadataTypes>`;
+      },
+    );
+    const futureXml = `<futureMetadata name="XLRICHVALUE" count="${inCellEntries.length}">${inCellEntries.map((entry) => `<bk><extLst><ext uri="{3E2802C4-A4D2-4D8B-9148-E3BE6C30E623}"><xlrd:rvb i="${assetIdToLocalIdx.get(entry.assetId) ?? 0}"/></ext></extLst></bk>`).join("")}</futureMetadata>`;
+    const bkXml = inCellEntries
+      .map((_entry, bkIdx) => `<bk><rc t="${nextTypeIdx}" v="${bkIdx}"/></bk>`)
+      .join("");
+    const valueXml = `<valueMetadata count="${inCellEntries.length}">${bkXml}</valueMetadata>`;
+    const insertBlock = `${futureXml}${valueXml}`;
+    const extIdx = nextMeta.indexOf("<extLst");
+    nextMeta =
+      extIdx !== -1
+        ? nextMeta.slice(0, extIdx) + insertBlock + nextMeta.slice(extIdx)
+        : nextMeta.replace("</metadata>", `${insertBlock}</metadata>`);
+    metadataXml = nextMeta;
+  } else {
+    const bkXml = inCellEntries
+      .map((_entry, bkIdx) => `<bk><rc t="1" v="${bkIdx}"/></bk>`)
+      .join("");
+    metadataXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><metadata xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xlrd="http://schemas.microsoft.com/office/spreadsheetml/2017/richdata"><metadataTypes count="1"><metadataType name="XLRICHVALUE" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1"/></metadataTypes><futureMetadata name="XLRICHVALUE" count="${inCellEntries.length}">${inCellEntries.map((entry) => `<bk><extLst><ext uri="{3E2802C4-A4D2-4D8B-9148-E3BE6C30E623}"><xlrd:rvb i="${assetIdToLocalIdx.get(entry.assetId) ?? 0}"/></ext></extLst></bk>`).join("")}</futureMetadata><valueMetadata count="${inCellEntries.length}">${bkXml}</valueMetadata></metadata>`;
+  }
+
+  XLSX.CFB.utils.cfb_add(
+    cfb,
+    "/xl/richData/_rels/richValueRel.xml.rels",
+    encoder.encode(richValueRelRels),
+  );
+  XLSX.CFB.utils.cfb_add(cfb, "/xl/richData/richValueRel.xml", encoder.encode(richValueRel));
+  XLSX.CFB.utils.cfb_add(cfb, "/xl/richData/rdrichvaluestructure.xml", encoder.encode(rvStruct));
+  XLSX.CFB.utils.cfb_add(cfb, "/xl/richData/rdrichvalue.xml", encoder.encode(rvData));
+  XLSX.CFB.utils.cfb_add(cfb, "/xl/metadata.xml", encoder.encode(metadataXml));
+
+  const wbRelsRaw = readCfbText(cfb, "/xl/_rels/workbook.xml.rels");
+  const newWbRels: string[] = [];
+  if (!wbRelsRaw?.includes("metadata.xml")) {
+    newWbRels.push(
+      `<Relationship Id="rIdMetaWs" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>`,
+    );
+  }
+  if (!wbRelsRaw?.includes("rdrichvalue.xml")) {
+    newWbRels.push(
+      `<Relationship Id="rIdRdValWs" Type="http://schemas.microsoft.com/office/2017/06/relationships/rdRichValue" Target="richData/rdrichvalue.xml"/>`,
+    );
+  }
+  if (!wbRelsRaw?.includes("rdrichvaluestructure.xml")) {
+    newWbRels.push(
+      `<Relationship Id="rIdRdStructWs" Type="http://schemas.microsoft.com/office/2017/06/relationships/rdRichValueStructure" Target="richData/rdrichvaluestructure.xml"/>`,
+    );
+  }
+  if (!wbRelsRaw?.includes("richValueRel.xml")) {
+    newWbRels.push(
+      `<Relationship Id="rIdRvRelWs" Type="http://schemas.microsoft.com/office/2022/10/relationships/richValueRel" Target="richData/richValueRel.xml"/>`,
+    );
+  }
+  if (newWbRels.length > 0) {
+    XLSX.CFB.utils.cfb_add(
+      cfb,
+      "/xl/_rels/workbook.xml.rels",
+      encoder.encode(appendRelsEntries(wbRelsRaw, newWbRels)),
+    );
+  }
+
+  addedOverrides.push(
+    {
+      partName: "/xl/metadata.xml",
+      contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml",
+    },
+    {
+      partName: "/xl/richData/rdrichvalue.xml",
+      contentType: "application/vnd.ms-excel.rdrichvalue+xml",
+    },
+    {
+      partName: "/xl/richData/rdrichvaluestructure.xml",
+      contentType: "application/vnd.ms-excel.rdrichvaluestructure+xml",
+    },
+    {
+      partName: "/xl/richData/richValueRel.xml",
+      contentType: "application/vnd.ms-excel.richvaluerel+xml",
+    },
+  );
+
+  const resolvedPaths = options?.sheetPathsByIndex
+    ? null
+    : new Map(resolveWorkbookSheetPaths(cfb).map((s, i) => [i, s.sheetPath]));
+
+  const entriesBySheet = new Map<number, typeof inCellEntries>();
+  inCellEntries.forEach((entry) => {
+    const list = entriesBySheet.get(entry.sheetIdx) ?? [];
+    list.push(entry);
+    entriesBySheet.set(entry.sheetIdx, list);
+  });
+  let vmSeq = 1;
+  for (const [sIdx, entries] of entriesBySheet.entries()) {
+    const sheetPath =
+      options?.sheetPathsByIndex?.get(sIdx) ??
+      resolvedPaths?.get(sIdx) ??
+      `/xl/worksheets/sheet${sIdx + 1}.xml`;
+    const sheetXml = readCfbText(cfb, sheetPath);
+    if (!sheetXml) continue;
+    const vmByCellRef = new Map<string, number>();
+    for (const entry of entries) {
+      vmByCellRef.set(XLSX.utils.encode_cell({ r: entry.row, c: entry.col }), vmSeq++);
+    }
+    XLSX.CFB.utils.cfb_add(
+      cfb,
+      sheetPath,
+      encoder.encode(patchSheetCellVms(sheetXml, vmByCellRef)),
+    );
+  }
+
+  return { addedExts, addedOverrides };
 }
 
 const CELL_OPEN_TAG_RE = /<c(?=\s)([^>]*?)(\/?>)/g;
@@ -1112,7 +1670,7 @@ const CELL_REF_ROW_RE = /(\d+)$/;
  * touched, preserving self-closing `/>` vs opening `>` endings), and inserting
  * `<c>` + `<row>` elements for empty/missing cells (e.g. image-only cells).
  */
-function patchSheetCellVms(xml: string, vmByCellRef: ReadonlyMap<string, number>): string {
+export function patchSheetCellVms(xml: string, vmByCellRef: ReadonlyMap<string, number>): string {
   if (vmByCellRef.size === 0) return xml;
 
   const patchedRefs = new Set<string>();
@@ -1175,7 +1733,12 @@ function patchSheetCellVms(xml: string, vmByCellRef: ReadonlyMap<string, number>
       }
       if (newRowsXml.length > 0) {
         newRowsXml.sort((a, b) => a.rowNum - b.rowNum);
-        out = out.replace("</sheetData>", `${newRowsXml.map((r) => r.xml).join("")}</sheetData>`);
+        const inserted = newRowsXml.map((r) => r.xml).join("");
+        if (out.includes("</sheetData>")) {
+          out = out.replace("</sheetData>", `${inserted}</sheetData>`);
+        } else {
+          out = out.replace("<sheetData/>", `<sheetData>${inserted}</sheetData>`);
+        }
       }
     }
   }
@@ -1183,12 +1746,19 @@ function patchSheetCellVms(xml: string, vmByCellRef: ReadonlyMap<string, number>
   return out;
 }
 
-function patchContentTypes(
+export function patchContentTypes(
   xml: string,
   exts: ReadonlySet<ImageExt>,
   overrides: ReadonlyArray<{ partName: string; contentType: string }>,
+  removePartNames?: ReadonlySet<string>,
 ): string {
   let out = xml;
+  if (removePartNames && removePartNames.size > 0) {
+    const lowerSet = new Set(Array.from(removePartNames, (p) => p.toLowerCase()));
+    out = out.replace(/<Override\b[^>]*\bPartName="([^"]+)"[^>]*\/>/gi, (match, part: string) =>
+      lowerSet.has(part.toLowerCase()) ? "" : match,
+    );
+  }
   for (const ext of exts) {
     if (!out.includes(`Extension="${ext}"`)) {
       const mime = ext === "jpeg" ? "image/jpeg" : `image/${ext}`;
