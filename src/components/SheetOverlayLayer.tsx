@@ -162,21 +162,33 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
     scrollSyncRef,
     layoutVersion,
   }) => {
-    const [editingId, setEditingId] = useState<string | null>(null);
-    const [textDraft, setTextDraft] = useState("");
-    const [draft, setDraft] = useState<DraftGeometry | null>(null);
-    const [draggingId, setDraggingId] = useState<string | null>(null);
+    const [editingState, setEditingState] = useState<{
+      sheetName: string;
+      id: string;
+      text: string;
+    } | null>(null);
+    const [draftState, setDraftState] = useState<(DraftGeometry & { sheetName: string }) | null>(
+      null,
+    );
+    const [draggingState, setDraggingState] = useState<{ sheetName: string; id: string } | null>(
+      null,
+    );
+
+    const editingId = editingState?.sheetName === sheetName ? editingState.id : null;
+    const textDraft = editingState?.sheetName === sheetName ? editingState.text : "";
+    const draft = draftState?.sheetName === sheetName ? draftState : null;
+    const draggingId = draggingState?.sheetName === sheetName ? draggingState.id : null;
 
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const trackRef = useRef<HTMLDivElement | null>(null);
     const dockRef = useRef<HTMLDivElement | null>(null);
     const urlCacheRef = useRef<Map<string, string>>(new Map());
-    const deletedIdsRef = useRef<Set<string>>(new Set());
-    const editingIdRef = useRef<string | null>(null);
-    const textDraftRef = useRef("");
+    const deletingIdRef = useRef<string | null>(null);
+    const editingStateRef = useRef<{ sheetName: string; id: string; text: string } | null>(null);
     const draftRef = useRef<DraftGeometry | null>(null);
 
     const dragRef = useRef<{
+      sheetName: string;
       id: string;
       mode: "move" | ResizeHandle;
       startClientX: number;
@@ -199,8 +211,7 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
       overlaysRef.current = overlays;
       dataProxyRef.current = dataProxy;
       selectedIdRef.current = selectedId;
-      editingIdRef.current = editingId;
-      textDraftRef.current = textDraft;
+      editingStateRef.current = editingState;
       draftRef.current = draft;
     });
 
@@ -318,7 +329,7 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
     if (!portalContainer) return null;
 
     const updateItem = (id: string, patch: (item: SheetOverlayObject) => SheetOverlayObject) => {
-      if (deletedIdsRef.current.has(id)) return;
+      if (deletingIdRef.current === id) return;
       const currentList = overlaysRef.current;
       if (!currentList.some((item) => item.id === id)) return;
       const nextList = currentList.map((item) => (item.id === id ? patch(item) : item));
@@ -327,11 +338,19 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
     };
 
     const flushTextDraft = (targetId?: string) => {
-      const activeEditId = targetId ?? editingIdRef.current;
-      if (!activeEditId || deletedIdsRef.current.has(activeEditId)) return;
+      const currentEdit = editingStateRef.current;
+      if (!currentEdit || currentEdit.sheetName !== sheetName) return;
+      const activeEditId = targetId ?? currentEdit.id;
+      if (
+        !activeEditId ||
+        currentEdit.id !== activeEditId ||
+        deletingIdRef.current === activeEditId
+      ) {
+        return;
+      }
       const existing = overlaysRef.current.find((item) => item.id === activeEditId);
       if (!existing || existing.kind !== "textbox") return;
-      const nextText = textDraftRef.current;
+      const nextText = currentEdit.text;
       if (existing.text !== nextText) {
         updateItem(activeEditId, (cur) =>
           cur.kind === "textbox" ? { ...cur, text: nextText } : cur,
@@ -340,29 +359,33 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
     };
 
     const beginEditing = (item: TextboxObject) => {
-      if (deletedIdsRef.current.has(item.id)) return;
-      editingIdRef.current = item.id;
-      textDraftRef.current = item.text;
-      setTextDraft(item.text);
-      setEditingId(item.id);
+      if (deletingIdRef.current === item.id) return;
+      const next = { sheetName, id: item.id, text: item.text };
+      editingStateRef.current = next;
+      setEditingState(next);
       onSelectId(item.id);
     };
 
     const finishEditing = (id: string) => {
-      if (!deletedIdsRef.current.has(id)) {
+      if (deletingIdRef.current !== id) {
         flushTextDraft(id);
       }
-      if (editingIdRef.current === id) {
-        editingIdRef.current = null;
-        setEditingId(null);
+      if (editingStateRef.current?.id === id) {
+        editingStateRef.current = null;
+        setEditingState(null);
       }
     };
 
     const deleteItem = (id: string) => {
-      deletedIdsRef.current.add(id);
-      if (editingIdRef.current === id) {
-        editingIdRef.current = null;
-        setEditingId(null);
+      deletingIdRef.current = id;
+      queueMicrotask(() => {
+        if (deletingIdRef.current === id) {
+          deletingIdRef.current = null;
+        }
+      });
+      if (editingStateRef.current?.id === id) {
+        editingStateRef.current = null;
+        setEditingState(null);
       }
       const nextList = overlaysRef.current.filter((item) => item.id !== id);
       overlaysRef.current = nextList;
@@ -399,6 +422,7 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
       e.currentTarget.setPointerCapture(e.pointerId);
       const bodyPos = getBodyPosition(dataProxy, item.from);
       dragRef.current = {
+        sheetName,
         id: item.id,
         mode,
         startClientX: e.clientX,
@@ -409,7 +433,7 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
         originH: item.heightPx,
       };
       if (mode === "move") {
-        setDraggingId(item.id);
+        setDraggingState({ sheetName, id: item.id });
       }
       const initialDraft: DraftGeometry = {
         id: item.id,
@@ -418,12 +442,12 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
         heightPx: item.heightPx,
       };
       draftRef.current = initialDraft;
-      setDraft(initialDraft);
+      setDraftState({ ...initialDraft, sheetName });
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLElement>, item: SheetOverlayObject) => {
       const drag = dragRef.current;
-      if (!drag || drag.id !== item.id) return;
+      if (!drag || drag.sheetName !== sheetName || drag.id !== item.id) return;
       e.stopPropagation();
       const dx = e.clientX - drag.startClientX;
       const dy = e.clientY - drag.startClientY;
@@ -469,12 +493,12 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
         heightPx: Math.round(nextH),
       };
       draftRef.current = nextDraft;
-      setDraft(nextDraft);
+      setDraftState({ ...nextDraft, sheetName });
     };
 
     const handlePointerUp = (e: React.PointerEvent<HTMLElement>, item: SheetOverlayObject) => {
       const drag = dragRef.current;
-      if (!drag || drag.id !== item.id) return;
+      if (!drag || drag.sheetName !== sheetName || drag.id !== item.id) return;
       e.stopPropagation();
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -484,8 +508,8 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
       const finalDraft = draftRef.current;
       dragRef.current = null;
       draftRef.current = null;
-      setDraggingId(null);
-      setDraft(null);
+      setDraggingState(null);
+      setDraftState(null);
 
       if (
         finalDraft &&
@@ -642,8 +666,9 @@ export const SheetOverlayLayer: React.FC<SheetOverlayLayerProps> = React.memo(
                       value={textDraft}
                       onChange={(e) => {
                         const val = e.target.value;
-                        textDraftRef.current = val;
-                        setTextDraft(val);
+                        const next = { sheetName, id: item.id, text: val };
+                        editingStateRef.current = next;
+                        setEditingState(next);
                       }}
                       onBlur={() => finishEditing(item.id)}
                       onPointerDown={(e) => e.stopPropagation()}

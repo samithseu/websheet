@@ -54,7 +54,11 @@ import {
 } from "../utils/autofillEngine";
 
 export interface SpreadsheetGridRef {
-  loadData: (data: XSpreadsheetData, activeSheetIndex?: number) => void;
+  loadData: (
+    data: XSpreadsheetData,
+    activeSheetIndex?: number,
+    nextAssets?: WorkbookAssets,
+  ) => void;
   getData: () => XSpreadsheetData;
   setCellText: (rowIndex: number, colIndex: number, text: string) => void;
   undo: () => void;
@@ -104,6 +108,19 @@ function getActiveSheetIndexFromInstance(s: XSpreadsheetInstance | null): number
   const current = s.sheet?.data;
   const idx = s.datas.findIndex((d) => d === current);
   return idx >= 0 ? idx : 0;
+}
+
+function nextUniqueSheetName(base: string | undefined, existingNames: readonly string[]): string {
+  const taken = new Set(existingNames.map((n) => n.toLowerCase()));
+  if (!base) {
+    let n = existingNames.length + 1;
+    while (taken.has(`sheet${n}`)) n += 1;
+    return `sheet${n}`;
+  }
+  if (!taken.has(base.toLowerCase())) return base;
+  let n = 2;
+  while (taken.has(`${base} (${n})`.toLowerCase())) n += 1;
+  return `${base} (${n})`;
 }
 
 export const SpreadsheetGrid = memo(
@@ -184,6 +201,7 @@ export const SpreadsheetGrid = memo(
       const onAssetsChangeRef = useRef(onAssetsChange);
       const onAnnounceRef = useRef(onAnnounce);
       const suppressAddSheetRef = useRef(false);
+      const syncActiveSheetNameRef = useRef<() => void>(() => {});
 
       const handleSelectAllRef = useRef<() => void>(() => {});
       const autofitColumnRef = useRef<(colIndex: number) => void>(() => {});
@@ -309,44 +327,44 @@ export const SpreadsheetGrid = memo(
 
       // Expose imperative ref API
       useImperativeHandle(ref, () => ({
-        loadData: (data: XSpreadsheetData, activeSheetIndex?: number) => {
+        loadData: (
+          data: XSpreadsheetData,
+          activeSheetIndex?: number,
+          nextAssets?: WorkbookAssets,
+        ) => {
           const s = spreadsheetInstanceRef.current;
           if (!s) return;
           try {
+            if (nextAssets) {
+              assetsRef.current = nextAssets;
+            }
             const normalized = normalizeSpreadsheetData(data, assetsRef.current);
             suppressAddSheetRef.current = true;
             try {
               s.loadData(normalized);
+              if (
+                typeof activeSheetIndex === "number" &&
+                activeSheetIndex >= 0 &&
+                activeSheetIndex < normalized.length
+              ) {
+                const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
+                const targetItem = items?.[activeSheetIndex];
+                if (targetItem?.el && getActiveSheetIndexFromInstance(s) !== activeSheetIndex) {
+                  targetItem.el.click();
+                }
+              }
             } finally {
               suppressAddSheetRef.current = false;
             }
             prevSheetNamesRef.current = normalized.map((sh) => sh.name);
             selectedRangeRef.current = null;
-            setSelectedOverlayId(null);
-            if (
-              typeof activeSheetIndex === "number" &&
-              activeSheetIndex >= 0 &&
-              activeSheetIndex < normalized.length
-            ) {
-              const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
-              const targetItem = items?.[activeSheetIndex];
-              if (targetItem?.el && getActiveSheetIndexFromInstance(s) !== activeSheetIndex) {
-                targetItem.el.click();
-              }
-            }
-            const idx = getActiveSheetIndexFromInstance(s);
-            const name =
-              s.sheet?.data?.name || normalized[idx]?.name || normalized[0]?.name || "Sheet1";
-            setActiveSheetNameState(name);
-            setOverlayDataProxy(s.sheet?.data ?? null);
-            setOverlayLayoutVersion((v) => v + 1);
             getXSpreadsheetHooks()?.bumpDataVersion();
             void ensureWorkbookFontsLoaded(normalized, assetsRef.current);
             const sheetInstance = s.sheet as unknown as { print?: { preview?: () => void } };
             if (sheetInstance?.print) {
               sheetInstance.print.preview = () => onPrintRequestRef.current?.();
             }
-            onActiveSheetChangeRef.current?.(idx, name);
+            syncActiveSheetNameRef.current();
             onDataChangeRef.current(s.getData());
           } catch (err) {
             console.error("Failed to load data into spreadsheet grid:", err);
@@ -437,16 +455,18 @@ export const SpreadsheetGrid = memo(
           suppressAddSheetRef.current = true;
           try {
             s.loadData(normalizeSpreadsheetData(nextSheets, nextAssetsForLoad));
+            const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
+            const targetItem = items?.[insertIdx];
+            if (targetItem?.el && getActiveSheetIndexFromInstance(s) !== insertIdx) {
+              targetItem.el.click();
+            }
           } finally {
             suppressAddSheetRef.current = false;
           }
           prevSheetNamesRef.current = nextSheets.map((sh) => sh.name);
           void ensureWorkbookFontsLoaded(nextSheets, nextAssetsForLoad);
-          setActiveSheetNameState(snapshot.sheet.name);
-          setOverlayDataProxy(s.sheet?.data ?? null);
-          setOverlayLayoutVersion((v) => v + 1);
           getXSpreadsheetHooks()?.bumpDataVersion();
-          onActiveSheetChangeRef.current?.(insertIdx, snapshot.sheet.name);
+          syncActiveSheetNameRef.current();
           onDataChangeRef.current(s.getData());
           onSheetDirtyRef.current?.();
           onAnnounceRef.current?.(`Restored sheet ${snapshot.sheet.name}`);
@@ -462,8 +482,14 @@ export const SpreadsheetGrid = memo(
           const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
           const item = items?.[sheetIndex];
           if (item?.el && getActiveSheetIndexFromInstance(s) !== sheetIndex) {
-            item.el.click();
+            suppressAddSheetRef.current = true;
+            try {
+              item.el.click();
+            } finally {
+              suppressAddSheetRef.current = false;
+            }
           }
+          setSelectedOverlayId(null);
           const proxy = s.sheet?.data;
           if (proxy?.selector) {
             if (typeof s.sheet.selector?.set === "function") {
@@ -855,15 +881,42 @@ export const SpreadsheetGrid = memo(
           onAssetsChangeRef.current?.(updated);
         };
 
+        let updateSelectAllBtnVisual: (() => void) | null = null;
+
         const syncActiveSheetName = () => {
           const idx = getActiveSheetIndexFromInstance(s);
-          const name = s.sheet?.data?.name || "Sheet1";
+          const proxy = s.sheet?.data ?? null;
+          const name = proxy?.name || "Sheet1";
+          isAllSelectedRef.current = false;
+          updateSelectAllBtnVisual?.();
           setActiveSheetNameState(name);
-          setOverlayDataProxy(s.sheet?.data ?? null);
+          setOverlayDataProxy(proxy);
           setOverlayLayoutVersion((v) => v + 1);
           setSelectedOverlayId(null);
+
+          const ri = proxy?.selector?.ri ?? 0;
+          const ci = proxy?.selector?.ci ?? 0;
+          activeCellPosRef.current = { r: ri, c: ci };
+          selectedRangeRef.current = { sri: ri, sci: ci, eri: ri, eci: ci };
+          const cell = proxy?.getCell?.(ri, ci);
+          const raw = cell?.text !== undefined ? String(cell.text) : "";
+          const text = cell?.formula && !raw.startsWith("=") ? `=${cell.formula}` : raw;
+          onActiveCellChangeRef.current(XLSX.utils.encode_cell({ r: ri, c: ci }), text, ri, ci);
+          onSelectionStatsChangeRef.current(null);
           onActiveSheetChangeRef.current?.(idx, name);
         };
+        syncActiveSheetNameRef.current = syncActiveSheetName;
+
+        // Single sheet-switch sync hook: all 4 x-data-spreadsheet paths route through resetData
+        if (typeof s.sheet.resetData === "function") {
+          const origResetData = s.sheet.resetData.bind(s.sheet);
+          s.sheet.resetData = (dataProxy: XSpreadsheetDataProxy) => {
+            origResetData(dataProxy);
+            if (!suppressAddSheetRef.current) {
+              syncActiveSheetName();
+            }
+          };
+        }
 
         // Intercept bottombar callbacks for sheet add / swap / rename
         if (s.bottombar) {
@@ -871,15 +924,36 @@ export const SpreadsheetGrid = memo(
           const origSwap = bb.swapFunc?.bind(bb);
           bb.swapFunc = (index: number) => {
             origSwap?.(index);
-            syncActiveSheetName();
           };
 
           const origUpdate = bb.updateFunc?.bind(bb);
           bb.updateFunc = (index: number, value: string) => {
-            const oldName = s.datas?.[index]?.name ?? prevSheetNamesRef.current[index];
-            origUpdate?.(index, value);
-            if (oldName && oldName !== value) {
-              rekeyOverlays(oldName, value);
+            const oldName = s.datas?.[index]?.name ?? prevSheetNamesRef.current[index] ?? "Sheet1";
+            const trimmed = value.trim();
+            if (!trimmed) {
+              if (s.datas?.[index]) s.datas[index].name = oldName;
+              if (bb.dataNames) {
+                bb.dataNames[index] = oldName;
+                bb.moreEl?.reset?.(bb.dataNames);
+              }
+              const itemEl = bb.items?.[index]?.el as HTMLElement | undefined;
+              if (itemEl) itemEl.textContent = oldName;
+              return;
+            }
+            const otherNames = (s.datas || []).filter((_, i) => i !== index).map((d) => d.name);
+            const resolved = nextUniqueSheetName(trimmed, otherNames);
+            origUpdate?.(index, resolved);
+            if (resolved !== trimmed) {
+              if (s.datas?.[index]) s.datas[index].name = resolved;
+              if (bb.dataNames) {
+                bb.dataNames[index] = resolved;
+                bb.moreEl?.reset?.(bb.dataNames);
+              }
+              const itemEl = bb.items?.[index]?.el as HTMLElement | undefined;
+              if (itemEl) itemEl.textContent = resolved;
+            }
+            if (oldName !== resolved) {
+              rekeyOverlays(oldName, resolved);
             }
             prevSheetNamesRef.current = (s.datas || []).map((d) => d.name);
             getXSpreadsheetHooks()?.bumpDataVersion();
@@ -892,11 +966,16 @@ export const SpreadsheetGrid = memo(
         if (typeof s.addSheet === "function") {
           const origAddSheet = s.addSheet.bind(s);
           s.addSheet = (name?: string, active?: boolean) => {
-            const result = origAddSheet(name, active);
+            const safeName = !suppressAddSheetRef.current
+              ? nextUniqueSheetName(
+                  name,
+                  (s.datas || []).map((d) => d.name),
+                )
+              : name;
+            const result = origAddSheet(safeName, active);
             if (!suppressAddSheetRef.current) {
               prevSheetNamesRef.current = (s.datas || []).map((d) => d.name);
               getXSpreadsheetHooks()?.bumpDataVersion();
-              syncActiveSheetName();
               onSheetAddedRef.current?.();
               onSheetDirtyRef.current?.();
             }
@@ -928,7 +1007,19 @@ export const SpreadsheetGrid = memo(
             const targetOverlays = targetSheet
               ? [...(assetsRef.current.overlaysBySheet[targetSheet.name] ?? [])]
               : [];
-            origDeleteSheet();
+            if (targetSheet && targetSheet.name in assetsRef.current.overlaysBySheet) {
+              const nextMap = { ...assetsRef.current.overlaysBySheet };
+              delete nextMap[targetSheet.name];
+              const updated: WorkbookAssets = { ...assetsRef.current, overlaysBySheet: nextMap };
+              assetsRef.current = updated;
+              onAssetsChangeRef.current?.(updated);
+            }
+            suppressAddSheetRef.current = true;
+            try {
+              origDeleteSheet();
+            } finally {
+              suppressAddSheetRef.current = false;
+            }
             if (s.datas.length === 0) {
               onAllSheetsDeletedRef.current?.();
               return;
@@ -1116,20 +1207,29 @@ export const SpreadsheetGrid = memo(
           const rawText = cell?.text !== undefined ? String(cell.text) : "";
           const text = cell?.formula && !rawText.startsWith("=") ? `=${cell.formula}` : rawText;
           frameEvalCacheRef.current.clear();
+          setOverlayLayoutVersion((v) => v + 1);
           onActiveCellChangeRef.current(XLSX.utils.encode_cell({ r, c }), text, r, c);
           onSheetDirtyRef.current?.();
         };
         if (typeof s.sheet.undo === "function") {
           const origUndo = s.sheet.undo.bind(s.sheet);
           s.sheet.undo = () => {
+            const preservedName = s.sheet?.data?.name;
             origUndo();
+            if (preservedName && s.sheet?.data && s.sheet.data.name !== preservedName) {
+              s.sheet.data.name = preservedName;
+            }
             syncActiveCellToBar();
           };
         }
         if (typeof s.sheet.redo === "function") {
           const origRedo = s.sheet.redo.bind(s.sheet);
           s.sheet.redo = () => {
+            const preservedName = s.sheet?.data?.name;
             origRedo();
+            if (preservedName && s.sheet?.data && s.sheet.data.name !== preservedName) {
+              s.sheet.data.name = preservedName;
+            }
             syncActiveCellToBar();
           };
         }
@@ -1140,21 +1240,21 @@ export const SpreadsheetGrid = memo(
             initialDataRef.current,
             assetsRef.current,
           );
-          suppressAddSheetRef.current = true;
-          try {
-            s.loadData(normalizedInitial);
-          } finally {
-            suppressAddSheetRef.current = false;
-          }
-          prevSheetNamesRef.current = normalizedInitial.map((sh) => sh.name);
           const initIdx = Math.max(
             0,
             Math.min(initialActiveSheetIndexRef.current, normalizedInitial.length - 1),
           );
-          if (initIdx > 0) {
-            const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
-            items?.[initIdx]?.el?.click();
+          suppressAddSheetRef.current = true;
+          try {
+            s.loadData(normalizedInitial);
+            if (initIdx > 0) {
+              const items = s.bottombar?.items ?? s.bottombar?.menu?.items;
+              items?.[initIdx]?.el?.click();
+            }
+          } finally {
+            suppressAddSheetRef.current = false;
           }
+          prevSheetNamesRef.current = normalizedInitial.map((sh) => sh.name);
           setActiveSheetNameState(
             s.sheet?.data?.name || normalizedInitial[initIdx]?.name || "Sheet1",
           );
@@ -1366,7 +1466,7 @@ export const SpreadsheetGrid = memo(
         </svg>
       `;
 
-        const updateSelectAllBtnVisual = () => {
+        updateSelectAllBtnVisual = () => {
           const poly = selectAllBtn.querySelector("polygon");
           if (isAllSelectedRef.current) {
             selectAllBtn.style.backgroundColor = "var(--fill)";

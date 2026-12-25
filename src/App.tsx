@@ -360,8 +360,9 @@ export function App() {
     xlsxSourceRef.current = snap.xlsxSource;
     sheetStructureMutatedRef.current = Boolean(snap.sheetStructureMutated);
     const alreadyInEditor = stateRef.current.currentView === "editor";
+    const nextAssets = snap.assets ?? createEmptyWorkbookAssets();
     setSpreadsheetData(snap.sheets);
-    setWorkbookAssets(snap.assets ?? createEmptyWorkbookAssets());
+    setWorkbookAssets(nextAssets);
     setClosedSheets(snap.closedSheets ?? []);
     setFilename(snap.filename || "Recovered.xlsx");
     setHasActiveSession(true);
@@ -371,7 +372,7 @@ export function App() {
     sessionRevisionRef.current += 1;
     savedRevisionRef.current = sessionRevisionRef.current;
     if (alreadyInEditor) {
-      gridRef.current?.loadData(snap.sheets, targetIdx);
+      gridRef.current?.loadData(snap.sheets, targetIdx, nextAssets);
     }
     showToast(`Restored session "${snap.filename}"`);
   }, [recoverableSnapshot, showToast]);
@@ -458,7 +459,7 @@ export function App() {
         sessionRevisionRef.current += 1;
         const rev = sessionRevisionRef.current;
         if (alreadyInEditor) {
-          gridRef.current?.loadData(sheets, 0);
+          gridRef.current?.loadData(sheets, 0, assets);
         }
         // Persist parsed snapshot immediately so closing before any edit preserves 100% of workbook
         void persistSnapshotImmediate(sheets, assets, file.name, 0, [], false, rev);
@@ -699,7 +700,7 @@ export function App() {
       sessionRevisionRef.current += 1;
       const rev = sessionRevisionRef.current;
       if (alreadyInEditor) {
-        gridRef.current?.loadData(sheets, 0);
+        gridRef.current?.loadData(sheets, 0, emptyAssets);
       }
       void persistSnapshotImmediate(sheets, emptyAssets, name, 0, [], false, rev);
       showToast(toastText);
@@ -1027,20 +1028,24 @@ export function App() {
       const key = e.key.toLowerCase();
       const inEditor = stateRef.current.currentView === "editor";
 
+      const isEditable =
+        activeEl instanceof HTMLElement &&
+        !activeEl.closest(".hide-input") &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.tagName === "SELECT" ||
+          activeEl.isContentEditable);
+
       if (isCmdOrCtrl && !e.shiftKey && key === "e" && inEditor) {
-        const isEditable =
-          activeEl instanceof HTMLElement &&
-          (activeEl.tagName === "INPUT" ||
-            activeEl.tagName === "TEXTAREA" ||
-            activeEl.tagName === "SELECT" ||
-            activeEl.isContentEditable);
         if (!isEditable) {
           e.preventDefault();
           shortcutHandlersRef.current.handleFlashFill();
         }
       } else if (isCmdOrCtrl && e.shiftKey && key === "t" && inEditor) {
-        e.preventDefault();
-        shortcutHandlersRef.current.handleRestoreClosedSheet();
+        if (!isEditable) {
+          e.preventDefault();
+          shortcutHandlersRef.current.handleRestoreClosedSheet();
+        }
       } else if (isCmdOrCtrl && !e.shiftKey && key === "s" && inEditor) {
         e.preventDefault();
         void shortcutHandlersRef.current.handleExport("xlsx");

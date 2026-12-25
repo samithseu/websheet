@@ -567,6 +567,78 @@ test.describe("WebSheet UI & Interaction Regressions", () => {
     await expect(formulaInput).toHaveValue("Keep A1");
   });
 
+  test("sheet lifecycle keeps overlays isolated across add, delete, and restore", async ({
+    page,
+  }) => {
+    await openBlankSheet(page);
+
+    const textboxes = page.locator('[aria-roledescription="Textbox"]');
+    const menuItems = page.locator(".x-spreadsheet-bottombar .x-spreadsheet-menu > li");
+    const activeTab = page.locator(".x-spreadsheet-bottombar .x-spreadsheet-menu > li.active");
+    const addSheetBtn = menuItems.first().locator(".x-spreadsheet-icon").first();
+    const sheet1Tab = menuItems.filter({ hasText: /^Sheet1$/ });
+
+    const insertTextboxWithText = async (content: string) => {
+      await page.getByRole("menuitem", { name: "Insert" }).click();
+      await page.getByRole("menuitem", { name: "Textbox" }).click();
+      const box = textboxes.last();
+      await expect(box).toBeVisible();
+      await box.dblclick();
+      const textarea = box.getByRole("textbox", { name: "Edit textbox content" });
+      await expect(textarea).toBeVisible();
+      await textarea.fill(content);
+      await page.keyboard.press("Escape");
+      await expect(box).toContainText(content);
+    };
+
+    // (a) Add a textbox on Sheet1, then click bottombar '+' to create sheet2
+    await insertTextboxWithText("Sheet1 note");
+    await expect(textboxes).toHaveCount(1);
+
+    await addSheetBtn.click();
+    await expect(activeTab).toHaveText("sheet2");
+    // Immediately empty — without clicking Sheet1 first
+    await expect(textboxes).toHaveCount(0);
+
+    // Insert a textbox on sheet2 — must render immediately and stay isolated
+    await insertTextboxWithText("Sheet2 note");
+    await expect(textboxes).toHaveCount(1);
+    await expect(textboxes.first()).toContainText("Sheet2 note");
+
+    // Switching back to Sheet1 shows only Sheet1's textbox
+    await sheet1Tab.click();
+    await expect(activeTab).toHaveText("Sheet1");
+    await expect(textboxes).toHaveCount(1);
+    await expect(textboxes.first()).toContainText("Sheet1 note");
+
+    // (b) Delete sheet2 via Edit menu, then restore via Ctrl+Shift+T
+    const sheet2Tab = menuItems.filter({ hasText: /^sheet2$/ });
+    await sheet2Tab.click();
+    await expect(activeTab).toHaveText("sheet2");
+    await expect(textboxes).toHaveCount(1);
+
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    await page.getByRole("menuitem", { name: /Delete Active Sheet/i }).click();
+    await expect(activeTab).toHaveText("Sheet1");
+    await expect(textboxes).toHaveCount(1);
+    await expect(textboxes.first()).toContainText("Sheet1 note");
+
+    // Restore closed sheet via Ctrl+Shift+T
+    await page.keyboard.press("Control+Shift+t");
+    await expect(activeTab).toHaveText("sheet2");
+    await expect(textboxes).toHaveCount(1);
+    await expect(textboxes.first()).toContainText("Sheet2 note");
+
+    // (c) Delete sheet2 again, then click '+' to create a fresh sheet2 (no resurrection)
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    await page.getByRole("menuitem", { name: /Delete Active Sheet/i }).click();
+    await expect(activeTab).toHaveText("Sheet1");
+
+    await addSheetBtn.click();
+    await expect(activeTab).toHaveText("sheet2");
+    await expect(textboxes).toHaveCount(0);
+  });
+
   test("scrollbars keep transparent inner track and full opacity across Light, Dark, and OS-Dark", async ({
     page,
   }) => {
