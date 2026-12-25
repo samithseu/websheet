@@ -3,15 +3,18 @@ import * as XLSX from "xlsx";
 import {
   extractAssetsFromXlsxBuffer,
   fileToValidatedMediaAsset,
+  hasCustomCellFonts,
   injectAssetsIntoXlsxBuffer,
 } from "../ooxmlAssets";
 import {
+  isFormulaSupportedByGrid,
   normalizeSpreadsheetData,
   readSpreadsheetPackage,
   workbookToXSpreadsheet,
   workbookToXlsxBlobWithAssets,
   xSpreadsheetToWorkbook,
 } from "../spreadsheetConverter";
+import { FONT_CATALOG, resolveFontAlias, sanitizeFontFamily } from "../fontRegistry";
 import {
   DEFAULT_TEXTBOX_STYLE,
   createEmptyWorkbookAssets,
@@ -448,5 +451,116 @@ describe("ooxmlAssets", () => {
     expect(mergedRow0.cells[1]?.text).toBe("Subordinate 0,1");
     expect(mergedRow1.cells[0]?.text).toBe("Subordinate 1,0");
     expect(mergedRow1.cells[1]?.text).toBe("Subordinate 1,1");
+  });
+
+  it("includes all 27 Khmer + 16 English fonts, resolves Khmer OS aliases, and sanitizes CSS injection", () => {
+    const khmerFonts = FONT_CATALOG.filter((f) => f.group === "khmer");
+    const englishFonts = FONT_CATALOG.filter((f) => f.group === "english");
+    expect(khmerFonts.length).toBe(27);
+    expect(englishFonts.length).toBe(16);
+
+    expect(resolveFontAlias("Khmer OS Siemreap")).toBe("Siemreap");
+    expect(resolveFontAlias("Khmer OS Battambang")).toBe("Battambang");
+    expect(resolveFontAlias("Khmer OS Muol Light")).toBe("Moul");
+    expect(resolveFontAlias("Khmer OS Metal Chrieng")).toBe("Metal");
+    expect(resolveFontAlias("Source Sans Pro")).toBe("Source Sans 3");
+
+    expect(sanitizeFontFamily(`Arial"; background:url(x)`)).not.toMatch(/["';{}<>\\]/);
+    expect(isFormulaSupportedByGrid("=RANK.EQ(A1,A1:A5)")).toBe(true);
+    expect(isFormulaSupportedByGrid("=RANK.AVG(A1,A1:A5,1)")).toBe(true);
+  });
+
+  it("round-trips cell fonts on a 0-image workbook and maps <a:cs> Khmer textbox fonts", async () => {
+    const sheets: XSpreadsheetData = [
+      {
+        name: "Fonts",
+        styles: [{ font: { name: "Battambang", size: 14, bold: true, italic: false } }],
+        rows: {
+          0: { cells: { 0: { text: "សួស្តី", style: 0 } } },
+        },
+      },
+    ];
+    expect(hasCustomCellFonts(sheets)).toBe(true);
+
+    const wb = xSpreadsheetToWorkbook(sheets);
+    const raw = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+    const injected = injectAssetsIntoXlsxBuffer(raw, sheets, createEmptyWorkbookAssets());
+    expect(injected).not.toBe(raw);
+
+    const reimported = await readSpreadsheetPackage(new File([injected as BlobPart], "fonts.xlsx"));
+    const cellStyleIdx = reimported.sheets[0].rows[0].cells[0].style;
+    expect(cellStyleIdx).toBeDefined();
+    expect(reimported.sheets[0].styles?.[cellStyleIdx!]?.font?.name).toBe("Battambang");
+    expect(reimported.sheets[0].styles?.[cellStyleIdx!]?.font?.bold).toBe(true);
+
+    // Test <a:cs> Khmer textbox & single-branch <mc:AlternateContent> + +mn-lt ignore
+    const baseCfb = XLSX.CFB.read(raw, { type: "array" });
+    const enc = new TextEncoder();
+    const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+  <mc:AlternateContent>
+    <mc:Choice Requires="a14">
+      <xdr:absoluteAnchor>
+        <xdr:pos x="95250" y="95250"/>
+        <xdr:ext cx="952500" cy="476250"/>
+        <xdr:sp>
+          <xdr:nvSpPr><xdr:cNvPr id="5" name="Box"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
+          <xdr:spPr/>
+          <xdr:txBody>
+            <a:bodyPr/>
+            <a:lstStyle/>
+            <a:p><a:r><a:rPr><a:latin typeface="+mn-lt"/><a:cs typeface="Khmer OS Siemreap"/></a:rPr><a:t>កម្ពុជា</a:t></a:r></a:p>
+          </xdr:txBody>
+        </xdr:sp>
+        <xdr:clientData/>
+      </xdr:absoluteAnchor>
+    </mc:Choice>
+    <mc:Fallback>
+      <xdr:oneCellAnchor>
+        <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+        <xdr:ext cx="952500" cy="476250"/>
+        <xdr:sp>
+          <xdr:nvSpPr><xdr:cNvPr id="5" name="Box"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>
+          <xdr:txBody><a:p><a:r><a:t>DUPLICATE_FALLBACK</a:t></a:r></a:p></xdr:txBody>
+        </xdr:sp>
+        <xdr:clientData/>
+      </xdr:oneCellAnchor>
+    </mc:Fallback>
+  </mc:AlternateContent>
+</xdr:wsDr>`;
+    XLSX.CFB.utils.cfb_add(baseCfb, "/xl/drawings/drawing1.xml", enc.encode(drawingXml));
+    XLSX.CFB.utils.cfb_add(
+      baseCfb,
+      "/xl/worksheets/_rels/sheet1.xml.rels",
+      enc.encode(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+      ),
+    );
+    const outZip = new Uint8Array(
+      XLSX.CFB.write(baseCfb, { fileType: "zip", type: "array", compression: true }) as number[],
+    );
+    const parsed = await extractAssetsFromXlsxBuffer(outZip.buffer, wb, [
+      { name: "Fonts", rows: {} },
+    ]);
+    const overlays = parsed.assets.overlaysBySheet.Fonts ?? [];
+    expect(overlays).toHaveLength(1);
+    expect(overlays[0].kind === "textbox" && overlays[0].text).toBe("កម្ពុជា");
+    expect(overlays[0].kind === "textbox" && overlays[0].style.fontFamily).toBe("Siemreap");
+  });
+
+  it("does not mutate cols.len/rows.len across repeated normalizeSpreadsheetData calls on wide/tall sheets", () => {
+    const input: XSpreadsheetData = [
+      {
+        name: "Wide",
+        rows: { len: 1050, 1049: { cells: { 76: { text: "BY1050" } } } },
+        cols: { len: 77, 76: { width: 120 } },
+      },
+    ];
+    const once = normalizeSpreadsheetData(input);
+    const twice = normalizeSpreadsheetData(once);
+    expect(once[0].cols?.len).toBe(77);
+    expect(once[0].rows.len).toBe(1050);
+    expect(twice[0].cols?.len).toBe(77);
+    expect(twice[0].rows.len).toBe(1050);
   });
 });

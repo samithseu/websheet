@@ -759,6 +759,42 @@ function buildCandidateRules(examples: FlashExample[]): FlashRule[] {
 
   const firstEx = examples[0];
 
+  // Multi-column combine FIRST so "Ada" + "Lovelace" -> "Ada Lovelace"
+  // isn't shadowed by a constant single-column suffix rule.
+  if (inputCount >= 2) {
+    for (const sep of [" ", ", ", " - ", "-", "_", "/", ""]) {
+      rules.push({
+        label: sep ? `Combine columns with "${sep}"` : "Combine columns",
+        apply: (ins) => ins.filter((v) => v !== "").join(sep),
+      });
+      rules.push({
+        label: `Combine reversed with "${sep}"`,
+        apply: (ins) =>
+          [...ins]
+            .reverse()
+            .filter((v) => v !== "")
+            .join(sep),
+      });
+    }
+    for (let a = 0; a < inputCount; a++) {
+      for (let b = 0; b < inputCount; b++) {
+        if (a === b) continue;
+        const ia = firstEx.inputs[a];
+        const ib = firstEx.inputs[b];
+        if (!ia || !ib) continue;
+        if (firstEx.output.startsWith(ia) && firstEx.output.endsWith(ib)) {
+          const mid = firstEx.output.slice(ia.length, firstEx.output.length - ib.length);
+          if (mid.length <= 6) {
+            rules.push({
+              label: "Combine columns",
+              apply: (ins) => `${ins[a]}${mid}${ins[b]}`,
+            });
+          }
+        }
+      }
+    }
+  }
+
   // Single-column transforms
   for (let colIdx = 0; colIdx < inputCount; colIdx++) {
     const inp = firstEx.inputs[colIdx];
@@ -856,44 +892,6 @@ function buildCandidateRules(examples: FlashExample[]): FlashRule[] {
       if (inp.endsWith(out)) {
         const len = out.length;
         rules.push({ label: `Last ${len} chars`, apply: (ins) => ins[colIdx].slice(-len) });
-      }
-    }
-  }
-
-  // Multi-column combine (e.g. "First Last", "First, Last", "A-B")
-  if (inputCount >= 2) {
-    for (const sep of [" ", ", ", " - ", "-", "_", "/", ""]) {
-      rules.push({
-        label: sep ? `Combine columns with "${sep}"` : "Combine columns",
-        apply: (ins) => ins.filter((v) => v !== "").join(sep),
-      });
-      if (inputCount >= 2) {
-        rules.push({
-          label: `Combine reversed with "${sep}"`,
-          apply: (ins) =>
-            [...ins]
-              .reverse()
-              .filter((v) => v !== "")
-              .join(sep),
-        });
-      }
-    }
-    // Check two-column pair with inferred separator
-    for (let a = 0; a < inputCount; a++) {
-      for (let b = 0; b < inputCount; b++) {
-        if (a === b) continue;
-        const ia = firstEx.inputs[a];
-        const ib = firstEx.inputs[b];
-        if (!ia || !ib) continue;
-        if (firstEx.output.startsWith(ia) && firstEx.output.endsWith(ib)) {
-          const mid = firstEx.output.slice(ia.length, firstEx.output.length - ib.length);
-          if (mid.length <= 6) {
-            rules.push({
-              label: "Combine columns",
-              apply: (ins) => `${ins[a]}${mid}${ins[b]}`,
-            });
-          }
-        }
       }
     }
   }

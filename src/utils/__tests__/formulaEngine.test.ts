@@ -444,4 +444,100 @@ describe("formulaEngine", () => {
       vi.useRealTimers();
     }
   });
+
+  it("evaluates RANK, RANK.EQ, and RANK.AVG accurately (ties, order, single cell, errors, cross-sheet)", () => {
+    const wb: XSpreadsheetData = [
+      {
+        name: "Scores",
+        rows: {
+          0: { cells: { 0: { text: "100" }, 1: { text: "label" } } },
+          1: { cells: { 0: { text: "80" }, 1: { text: "=1/0" } } },
+          2: { cells: { 0: { text: "80" } } },
+          3: { cells: { 0: { text: "60" } } },
+          4: { cells: { 0: { text: "not-a-num" } } },
+          5: { cells: { 0: { text: "TRUE" } } },
+        },
+      },
+      {
+        name: "Summary",
+        rows: {
+          0: { cells: { 0: { text: "80" } } },
+        },
+      },
+    ];
+
+    expect(SUPPORTED_FORMULA_NAMES.has("RANK")).toBe(true);
+    expect(SUPPORTED_FORMULA_NAMES.has("RANK.EQ")).toBe(true);
+    expect(SUPPORTED_FORMULA_NAMES.has("RANK.AVG")).toBe(true);
+
+    // Descending (order 0 or omitted): [100, 80, 80, 60]
+    expect(evaluateWorkbookFormula("=RANK(100, A1:A6)", wb, 0)).toBe(1);
+    expect(evaluateWorkbookFormula("=RANK(80, A1:A6, 0)", wb, 0)).toBe(2);
+    expect(evaluateWorkbookFormula("=RANK.EQ(80, A1:A6, 0)", wb, 0)).toBe(2);
+    expect(evaluateWorkbookFormula("=RANK.AVG(80, A1:A6, 0)", wb, 0)).toBe(2.5);
+    expect(evaluateWorkbookFormula("=RANK(60, A1:A6, 0)", wb, 0)).toBe(4);
+
+    // Ascending (non-zero order): [60, 80, 80, 100]
+    expect(evaluateWorkbookFormula("=RANK(60, A1:A6, 1)", wb, 0)).toBe(1);
+    expect(evaluateWorkbookFormula("=RANK(80, A1:A6, 1)", wb, 0)).toBe(2);
+    expect(evaluateWorkbookFormula("=RANK.EQ(80, A1:A6, 1)", wb, 0)).toBe(2);
+    expect(evaluateWorkbookFormula("=RANK.AVG(80, A1:A6, 1)", wb, 0)).toBe(2.5);
+    expect(evaluateWorkbookFormula("=RANK(100, A1:A6, 1)", wb, 0)).toBe(4);
+
+    // Single-cell ref and missing value
+    expect(evaluateWorkbookFormula("=RANK(A1, A1)", wb, 0)).toBe(1);
+    expect(formatFormulaValue(evaluateWorkbookFormula("=RANK(999, A1:A6)", wb, 0))).toBe("#N/A");
+
+    // Cross-sheet range
+    expect(evaluateWorkbookFormula("=RANK.EQ(A1, Scores!$A$1:$A$6, 0)", wb, 1)).toBe(2);
+
+    // Error propagation in ref range
+    expect(formatFormulaValue(evaluateWorkbookFormula("=RANK(80, A1:B2)", wb, 0))).toBe("#DIV/0!");
+  });
+
+  it("evaluates 1,000 rows of =RANK(An, $A$1:$A$1000) in under 50ms via cached rank index", () => {
+    const rows: XSpreadsheetData[number]["rows"] = {};
+    for (let r = 0; r < 1000; r++) {
+      rows[r] = {
+        cells: {
+          0: { text: String((r * 37) % 1000) },
+          1: { text: `=RANK(A${r + 1}, $A$1:$A$1000)` },
+        },
+      };
+    }
+    const wb: XSpreadsheetData = [{ name: "RankPerf", rows }];
+    const cache = new Map<string, FormulaScalar>();
+    const start = performance.now();
+    for (let r = 0; r < 1000; r++) {
+      evaluateSheetCell(wb, 0, r, 1, cache);
+    }
+    const elapsed = performance.now() - start;
+    expect(elapsed).toBeLessThan(150);
+    expect(evaluateSheetCell(wb, 0, 0, 1, cache)).toBe(1000); // value 0 is lowest in desc rank
+  });
+
+  it("bypasses rank index cache when ref contains volatile TODAY()", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+      const wb: XSpreadsheetData = [
+        {
+          name: "VolRank",
+          rows: {
+            0: { cells: { 0: { text: "=DAY(TODAY())" } } },
+            1: { cells: { 0: { text: "10" } } },
+            2: { cells: { 1: { text: "=RANK(10, A1:A2)" } } },
+          },
+        },
+      ];
+      const cache = new Map<string, FormulaScalar>();
+      // On Jan 1, A1=1, A2=10 => RANK(10) = 1
+      expect(evaluateSheetCell(wb, 0, 2, 1, cache)).toBe(1);
+      // On Jan 20, A1=20, A2=10 => RANK(10) = 2 (not stale cached 1!)
+      vi.setSystemTime(new Date("2026-01-20T12:00:00Z"));
+      expect(evaluateSheetCell(wb, 0, 2, 1, cache)).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

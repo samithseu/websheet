@@ -529,4 +529,95 @@ describe("columnAutofit & printRenderer", () => {
     // Page 3: continuation covering rows 60..75 (rowspan=16, colspan=2)
     expect(pages[2].html).toContain('rowspan="16" colspan="2">SPAN-2D<');
   });
+
+  it("auto-repairs truncated cols.len=26 on active and closed sheets during loadSessionSnapshot", async () => {
+    await initSessionDb();
+    await clearSessionSnapshot();
+
+    const snap: PersistedSessionSnapshot = {
+      schemaVersion: 1,
+      filename: "LegacyWide.xlsx",
+      sheets: [
+        {
+          name: "Main",
+          cols: { len: 26 },
+          rows: {
+            len: 100,
+            0: { cells: { 70: { text: "RightTable" } } },
+          },
+        },
+      ],
+      assets: {
+        media: {},
+        overlaysBySheet: {
+          Main: [
+            {
+              id: "tb_far",
+              kind: "textbox",
+              sheetName: "Main",
+              from: { col: 72, row: 120, colOffPx: 0, rowOffPx: 0 },
+              widthPx: 200,
+              heightPx: 60,
+              text: "Far note",
+              style: {
+                bgColor: "#ffffff",
+                borderColor: "#d4d4d8",
+                borderWidth: 1,
+                textColor: "#27272a",
+                fontSizePx: 13,
+                fontWeight: 400,
+                textAlign: "left",
+                borderRadiusPx: 6,
+                fontFamily: "Siemreap",
+              },
+              zIndex: 1,
+            },
+          ],
+        },
+      },
+      activeSheetIndex: 0,
+      closedSheets: [
+        {
+          id: "closed_1",
+          sheet: {
+            name: "ClosedWide",
+            cols: { len: 26 },
+            rows: { len: 100, 0: { cells: { 50: { text: "Col50" } } } },
+          },
+          originalIndex: 1,
+          overlays: [],
+          closedAt: 1,
+        },
+      ],
+      savedAt: Date.now(),
+      hadUnsavedChanges: false,
+    };
+
+    expect((await saveSessionSnapshot(snap)).ok).toBe(true);
+    const loaded = await loadSessionSnapshot();
+    expect(loaded).not.toBeNull();
+    expect(loaded!.sheets[0].cols?.len).toBeGreaterThanOrEqual(74);
+    expect(loaded!.sheets[0].rows.len).toBeGreaterThanOrEqual(124);
+    expect(loaded!.closedSheets[0].sheet.cols?.len).toBeGreaterThanOrEqual(51);
+  });
+
+  it("quotes custom font families safely in printRenderer HTML", () => {
+    const sheets: XSpreadsheetData = [
+      {
+        name: "Fonts",
+        styles: [{ font: { name: "Kantumruy Pro", size: 12, bold: true } }],
+        rows: { 0: { cells: { 0: { text: "សួស្តី", style: 0 } } } },
+      },
+    ];
+    const pages = generatePrintPages(sheets, 0, null, {
+      paperSizeId: "letter",
+      orientation: "portrait",
+      marginId: "normal",
+      scope: "active-sheet",
+      scaleMode: "fit-width",
+      showGridlines: true,
+    });
+    expect(pages[0].html).toContain("&quot;Kantumruy Pro&quot;");
+    expect(pages[0].fontFamilies).toContain("Kantumruy Pro");
+  });
 });
