@@ -7,11 +7,13 @@ import {
   DB_VERSION,
   initSessionDb,
   loadSessionSnapshot,
+  MAX_PERSISTED_SOURCE_BYTES,
   MEDIA_STORE_NAME,
   popClosedSheet,
   pushClosedSheet,
   resolveUniqueSheetName,
   saveSessionSnapshot,
+  SOURCE_STORE_NAME,
   STORE_NAME,
 } from "../sessionStorage";
 import { replaceAllOccurrences, replaceSingleOccurrence, searchWorkbook } from "../findReplace";
@@ -619,5 +621,75 @@ describe("columnAutofit & printRenderer", () => {
     });
     expect(pages[0].html).toContain("&quot;Kantumruy Pro&quot;");
     expect(pages[0].fontFamilies).toContain("Kantumruy Pro");
+  });
+
+  it("persists xlsxSource write-once in v3 sourcePackages store, enforces 16 MiB cap, and saves sheetStructureMutated", async () => {
+    await initSessionDb();
+    await clearSessionSnapshot();
+    expect(DB_VERSION).toBe(3);
+
+    const smallSource = {
+      id: "src_test_1",
+      bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      byteLength: 4,
+      sheetManifest: [
+        {
+          name: "Sheet1",
+          sheetId: "1",
+          rId: "rId1",
+          sheetPath: "/xl/worksheets/sheet1.xml",
+          relsPath: "/xl/worksheets/_rels/sheet1.xml.rels",
+        },
+      ],
+      baselineSheets: [
+        {
+          name: "Sheet1",
+          merges: [],
+          colWidths: {},
+          rowHeights: {},
+          styles: [],
+          cells: {},
+        },
+      ],
+      baselineOverlaysBySheet: {},
+      hasExistingInCellImageParts: false,
+    };
+
+    const snap1: PersistedSessionSnapshot = {
+      schemaVersion: 1,
+      filename: "Surgical.xlsx",
+      sheets: [{ name: "Sheet1", rows: {} }],
+      assets: createEmptyWorkbookAssets(),
+      activeSheetIndex: 0,
+      closedSheets: [],
+      savedAt: 100,
+      hadUnsavedChanges: false,
+      xlsxSource: smallSource,
+      sheetStructureMutated: true,
+    };
+    expect((await saveSessionSnapshot(snap1)).ok).toBe(true);
+
+    // Second save with same xlsxSource.id skips writing to sourcePackages
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put");
+    expect((await saveSessionSnapshot({ ...snap1, savedAt: 200 })).ok).toBe(true);
+    expect(putSpy.mock.calls.map((c) => c[1])).not.toContain("src_test_1");
+
+    const loaded = await loadSessionSnapshot();
+    expect(loaded?.xlsxSource?.id).toBe("src_test_1");
+    expect(loaded?.sheetStructureMutated).toBe(true);
+    expect(await readStoreKeys(DB_NAME, DB_VERSION, SOURCE_STORE_NAME)).toEqual(["src_test_1"]);
+
+    // Oversized source (>16 MiB) is skipped and prunes stale entry
+    const bigSource = {
+      ...smallSource,
+      id: "src_huge",
+      byteLength: MAX_PERSISTED_SOURCE_BYTES + 1,
+    };
+    expect((await saveSessionSnapshot({ ...snap1, xlsxSource: bigSource })).ok).toBe(true);
+    expect(await readStoreKeys(DB_NAME, DB_VERSION, SOURCE_STORE_NAME)).toEqual([]);
+
+    // clearSessionSnapshot empties all 3 stores
+    await clearSessionSnapshot();
+    expect(await readStoreKeys(DB_NAME, DB_VERSION, SOURCE_STORE_NAME)).toEqual([]);
   });
 });

@@ -565,10 +565,11 @@ function unshareIntersectedFormulas(
     const chunk = m[0];
     if (!chunk.includes('t="shared"')) continue;
     const refM = CELL_REF_RE.exec(chunk);
-    const fM = /<f\b([^>]*)>([\s\S]*?)<\/f>/.exec(chunk);
+    const fM = /<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/.exec(chunk);
     if (!refM || !fM) continue;
     const siM = /\bsi="([^"]+)"/.exec(fM[1]);
     if (!siM) continue;
+    const formulaBody = (fM[2] ?? "").trim();
     const decoded = XLSX.utils.decode_cell(refM[1]);
     const list = bySi.get(siM[1]) ?? [];
     list.push({
@@ -576,8 +577,8 @@ function unshareIntersectedFormulas(
       row: decoded.r,
       col: decoded.c,
       si: siM[1],
-      isMaster: fM[2].trim().length > 0,
-      formulaBody: fM[2].trim() || undefined,
+      isMaster: formulaBody.length > 0,
+      formulaBody: formulaBody || undefined,
       fullMatch: chunk,
     });
     bySi.set(siM[1], list);
