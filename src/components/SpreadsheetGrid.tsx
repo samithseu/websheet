@@ -367,6 +367,7 @@ export const SpreadsheetGrid = memo(
             }
           }
           frameEvalCacheRef.current.clear();
+          (s.sheet?.editor as { clear?: () => void } | undefined)?.clear?.();
           try {
             s.reRender();
           } catch (err) {
@@ -450,8 +451,12 @@ export const SpreadsheetGrid = memo(
           }
           const proxy = s.sheet?.data;
           if (proxy?.selector) {
-            proxy.selector.set(rowIndex, colIndex);
-            s.sheet.selector?.set?.(rowIndex, colIndex);
+            if (typeof s.sheet.selector?.set === "function") {
+              s.sheet.selector.set(rowIndex, colIndex);
+            } else {
+              proxy.selector.setIndexes?.(rowIndex, colIndex);
+              proxy.selector.range?.set?.(rowIndex, colIndex, rowIndex, colIndex);
+            }
             s.reRender();
           }
           const cellCoord = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex });
@@ -809,7 +814,14 @@ export const SpreadsheetGrid = memo(
             dataProxy.rows?.len ?? 100,
           );
           if (!targetRange) return;
-          if (dataProxy.autofill(targetRange, "all")) {
+          const srcRange = dataProxy.selector.range as unknown as {
+            clone?: () => { sri: number; sci: number; eri: number; eci: number };
+          };
+          const rangeArg =
+            typeof srcRange.clone === "function"
+              ? Object.assign(srcRange.clone(), targetRange)
+              : targetRange;
+          if (dataProxy.autofill(rangeArg, "all")) {
             sheetInternal.table?.render();
             onSheetDirtyRef.current?.();
           }
@@ -1075,6 +1087,31 @@ export const SpreadsheetGrid = memo(
           };
         }
 
+        // Keep FormulaBar in sync after undo/redo (History.undo calls setData, not change)
+        const syncActiveCellToBar = () => {
+          const { r, c } = activeCellPosRef.current;
+          const cell = s.sheet?.data?.getCell(r, c);
+          const rawText = cell?.text !== undefined ? String(cell.text) : "";
+          const text = cell?.formula && !rawText.startsWith("=") ? `=${cell.formula}` : rawText;
+          frameEvalCacheRef.current.clear();
+          onActiveCellChangeRef.current(XLSX.utils.encode_cell({ r, c }), text, r, c);
+          onSheetDirtyRef.current?.();
+        };
+        if (typeof s.sheet.undo === "function") {
+          const origUndo = s.sheet.undo.bind(s.sheet);
+          s.sheet.undo = () => {
+            origUndo();
+            syncActiveCellToBar();
+          };
+        }
+        if (typeof s.sheet.redo === "function") {
+          const origRedo = s.sheet.redo.bind(s.sheet);
+          s.sheet.redo = () => {
+            origRedo();
+            syncActiveCellToBar();
+          };
+        }
+
         // Load initial data on mount only
         try {
           const normalizedInitial = normalizeSpreadsheetData(
@@ -1213,8 +1250,12 @@ export const SpreadsheetGrid = memo(
             const { r, c } = XLSX.utils.decode_cell(cleaned);
             const data = sheetInstance.data;
             if (!data || r < 0 || c < 0) return false;
-            data.selector?.set(r, c);
-            sheetInstance.selector?.set(r, c);
+            if (typeof sheetInstance.selector?.set === "function") {
+              sheetInstance.selector.set(r, c);
+            } else {
+              data.selector?.setIndexes?.(r, c);
+              data.selector?.range?.set?.(r, c, r, c);
+            }
             activeCellPosRef.current = { r, c };
             selectedRangeRef.current = { sri: r, sci: c, eri: r, eci: c };
             s.reRender();

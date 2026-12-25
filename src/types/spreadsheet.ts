@@ -151,7 +151,8 @@ export interface XSpreadsheetDataProxy {
       eci: number;
       set?: (sri: number, sci: number, eri: number, eci: number) => void;
     };
-    set: (ri: number, ci: number, indexesUpdated?: boolean) => void;
+    set?: (ri: number, ci: number, indexesUpdated?: boolean) => void;
+    setIndexes?: (ri: number, ci: number) => void;
   };
   viewWidth?: () => number;
   viewHeight?: () => number;
@@ -196,7 +197,8 @@ export interface XSpreadsheetSheetInternal {
     render: () => void;
   };
   selector?: {
-    set: (ri: number, ci: number, indexesUpdated?: boolean) => void;
+    set?: (ri: number, ci: number, indexesUpdated?: boolean) => void;
+    setIndexes?: (ri: number, ci: number) => void;
   };
   verticalScrollbar?: {
     set: (distance: number, height: number) => void;

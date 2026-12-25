@@ -247,4 +247,58 @@ test.describe("WebSheet WCAG 2.2 AA, Privacy & Performance", () => {
     );
     expect(clearHits).toBe(0);
   });
+
+  test("selecting bundled Khmer and English fonts triggers zero external requests and passes WCAG 2.2 AA", async ({
+    page,
+  }) => {
+    const externalRequests: string[] = [];
+    page.on("request", (req) => {
+      const url = req.url();
+      if (
+        !url.startsWith("http://127.0.0.1:3000") &&
+        !url.startsWith("blob:") &&
+        !url.startsWith("data:")
+      ) {
+        externalRequests.push(url);
+      }
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: /New Spreadsheet/i }).click();
+    await expect(page.locator("#spreadsheet-grid")).toBeVisible();
+
+    const fontBtn = page
+      .locator(".x-spreadsheet-toolbar-btn")
+      .filter({ hasText: /Angkor|Battambang|Arial|Source/i })
+      .first();
+    await fontBtn.click();
+    const searchInput = page.locator('input[aria-label="Search fonts"]');
+    await expect(searchInput).toBeVisible();
+
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      const results = await new AxeBuilder({ page })
+        .include(".x-spreadsheet-dropdown-font")
+        .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+        .analyze();
+      const blocking = results.violations.filter(
+        (v) => v.impact === "critical" || v.impact === "serious",
+      );
+      expect(blocking, `Font dropdown ${theme} violations`).toEqual([]);
+    }
+
+    await searchInput.fill("Battambang");
+    await page
+      .locator(".x-spreadsheet-dropdown-font .x-spreadsheet-item", { hasText: "Battambang" })
+      .click();
+    await fontBtn.click();
+    await searchInput.fill("Inter");
+    await page
+      .locator(".x-spreadsheet-dropdown-font .x-spreadsheet-item", { hasText: /^Inter$/ })
+      .click();
+    await page.waitForTimeout(250);
+    expect(externalRequests).toEqual([]);
+  });
 });

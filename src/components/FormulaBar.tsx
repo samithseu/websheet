@@ -54,14 +54,16 @@ export const FormulaBar: React.FC<FormulaBarProps> = React.memo(function Formula
   const handleFormulaKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
+      e.stopPropagation();
       const closed = autoCloseParentheses(inputText);
       setTextDraft(null);
       onCommitCellText(closed);
-      onFocusGrid?.();
+      requestAnimationFrame(() => onFocusGrid?.());
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       setTextDraft(null);
-      onFocusGrid?.();
+      requestAnimationFrame(() => onFocusGrid?.());
     }
   };
 
@@ -76,13 +78,15 @@ export const FormulaBar: React.FC<FormulaBarProps> = React.memo(function Formula
   const handleCoordKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
+      e.stopPropagation();
       onJumpToCoord?.(coordDraft);
       setCoordDraftState(null);
-      onFocusGrid?.();
+      requestAnimationFrame(() => onFocusGrid?.());
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       setCoordDraftState(null);
-      onFocusGrid?.();
+      requestAnimationFrame(() => onFocusGrid?.());
     }
   };
 

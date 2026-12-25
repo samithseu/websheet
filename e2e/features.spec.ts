@@ -626,4 +626,171 @@ test.describe("WebSheet UI & Interaction Regressions", () => {
       }
     }
   });
+
+  test("drag Auto-Fill series, double-click fill handle, and Ctrl+E Flash Fill with undo", async ({
+    page,
+  }) => {
+    await openBlankSheet(page);
+    const coordInput = page.locator("#ws-cell-coord-input");
+    const formulaInput = page.locator("#ws-formula-input");
+    const overlayer = page.locator(".x-spreadsheet-overlayer");
+    const box = (await overlayer.boundingBox())!;
+    const brSelector = page.locator(".x-spreadsheet-selectors .x-spreadsheet-selector").last();
+    const corner = brSelector.locator(".x-spreadsheet-selector-corner");
+
+    // Seed A1=1, A2=2
+    await page.mouse.click(box.x + 110, box.y + 37);
+    await formulaInput.fill("1");
+    await formulaInput.press("Enter");
+    await page.mouse.click(box.x + 110, box.y + 62);
+    await formulaInput.fill("2");
+    await formulaInput.press("Enter");
+
+    // Select A1:A2 and drag fill handle down to A5 -> 3, 4, 5
+    await page.mouse.move(box.x + 110, box.y + 37);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 110, box.y + 62);
+    await page.mouse.up();
+    await expect(corner).toBeVisible();
+    const cb = (await corner.boundingBox())!;
+    await page.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 110, box.y + 142, { steps: 5 });
+    await page.mouse.up();
+
+    await page.mouse.click(box.x + 110, box.y + 142);
+    await expect(formulaInput).toHaveValue("5");
+
+    // Double-click fill handle on B1 ("=A1*10") to fill down matching A1:A5
+    await coordInput.fill("B1");
+    await coordInput.press("Enter");
+    await formulaInput.fill("=A1*10");
+    await formulaInput.press("Enter");
+    await coordInput.fill("B1");
+    await coordInput.press("Enter");
+    const cb2 = (await corner.boundingBox())!;
+    await page.mouse.dblclick(cb2.x + cb2.width / 2, cb2.y + cb2.height / 2);
+    await coordInput.fill("B5");
+    await coordInput.press("Enter");
+    await expect(formulaInput).toHaveValue("=A5*10");
+
+    // Flash Fill via Ctrl+E: C1="Alice Smith", C2="Bob Jones", D1="Alice", D2="" -> "Bob"
+    await coordInput.fill("C1");
+    await coordInput.press("Enter");
+    await formulaInput.fill("Alice Smith");
+    await formulaInput.press("Enter");
+    await coordInput.fill("C2");
+    await coordInput.press("Enter");
+    await formulaInput.fill("Bob Jones");
+    await formulaInput.press("Enter");
+    await coordInput.fill("D1");
+    await coordInput.press("Enter");
+    await formulaInput.fill("Alice");
+    await formulaInput.press("Enter");
+    // Now click D2 (blank) next to C1:C2 so focus is on the grid
+    await coordInput.fill("D2");
+    await coordInput.press("Enter");
+    await page.mouse.click(box.x + 440, box.y + 62);
+    await page.keyboard.press("Control+e");
+    await expect(formulaInput).toHaveValue("Bob");
+
+    // Ctrl+Z undoes Flash Fill in a single step
+    await page.keyboard.press("Control+z");
+    await expect(formulaInput).toHaveValue("");
+  });
+
+  test("searches and selects custom Khmer/English font without overwriting active cell", async ({
+    page,
+  }) => {
+    await openBlankSheet(page);
+    const formulaInput = page.locator("#ws-formula-input");
+    await formulaInput.fill("KeepMe");
+    await formulaInput.press("Enter");
+
+    const overlayer = page.locator(".x-spreadsheet-overlayer");
+    const box = (await overlayer.boundingBox())!;
+    await page.mouse.click(box.x + 110, box.y + 37);
+    await expect(formulaInput).toHaveValue("KeepMe");
+
+    // Open toolbar font dropdown and search "Siemreap"
+    const fontBtn = page
+      .locator(".x-spreadsheet-toolbar-btn")
+      .filter({ hasText: /Angkor|Arial|Source/i })
+      .first();
+    await fontBtn.click();
+    const searchInput = page.locator('input[aria-label="Search fonts"]');
+    await expect(searchInput).toBeVisible();
+    await searchInput.fill("Siemreap");
+    await page
+      .locator(".x-spreadsheet-dropdown-font .x-spreadsheet-item", { hasText: "Siemreap" })
+      .click();
+
+    // Active cell text must remain intact
+    await expect(formulaInput).toHaveValue("KeepMe");
+
+    // Insert a textbox and verify grouped font picker
+    await page.getByRole("menuitem", { name: "Insert" }).click();
+    await page.getByRole("menuitem", { name: "Textbox" }).click();
+    const tbFontSelect = page.locator('select[aria-label="Textbox font"]');
+    await expect(tbFontSelect).toBeVisible();
+    await tbFontSelect.selectOption("Battambang");
+    await expect(tbFontSelect).toHaveValue("Battambang");
+  });
+
+  test("opens wide/tall .xlsx with right-side table, reloads immediately, and restores session", async ({
+    page,
+  }) => {
+    const XLSX = await import("xlsx");
+    const ws: import("xlsx").WorkSheet = {
+      A1: { t: "n", v: 100 },
+      A2: { t: "n", v: 80 },
+      B1: { t: "n", f: "RANK(A1,$A$1:$A$2)", v: 1 },
+      AQ1: { t: "s", v: "RightTableHeader" },
+      BS18: { t: "s", v: "FarRightCorner" },
+      A125: { t: "s", v: "BottomRow" },
+      "!ref": "A1:BS125",
+    };
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Main");
+    const buf = Buffer.from(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+
+    await page.addInitScript(() => {
+      delete (window as unknown as Record<string, unknown>).showOpenFilePicker;
+    });
+    await page.goto("/");
+    const chooserPromise = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: /Open Spreadsheet/i }).click();
+    const chooser = await chooserPromise;
+    await chooser.setFiles({
+      name: "wide-report.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: buf,
+    });
+    await expect(page.locator("#spreadsheet-grid")).toBeVisible();
+
+    // Give immediate open-time IDB write a brief tick, then reload WITHOUT editing
+    await page.waitForTimeout(300);
+    await page.reload();
+    await expect(page.getByText(/Restore Previous Session/i)).toBeVisible();
+    await page.getByRole("button", { name: /Restore Session/i }).click();
+    await expect(page.locator("#spreadsheet-grid")).toBeVisible();
+
+    const coordInput = page.locator("#ws-cell-coord-input");
+    const formulaInput = page.locator("#ws-formula-input");
+    await coordInput.fill("AQ1");
+    await coordInput.press("Enter");
+    await expect(formulaInput).toHaveValue("RightTableHeader");
+
+    await coordInput.fill("BS18");
+    await coordInput.press("Enter");
+    await expect(formulaInput).toHaveValue("FarRightCorner");
+
+    await coordInput.fill("A125");
+    await coordInput.press("Enter");
+    await expect(formulaInput).toHaveValue("BottomRow");
+
+    await coordInput.fill("B1");
+    await coordInput.press("Enter");
+    await expect(formulaInput).toHaveValue("=RANK(A1,$A$1:$A$2)");
+  });
 });
