@@ -47,6 +47,9 @@ export interface FloatingImageObject {
   rotationDeg?: number;
 }
 
+export type TextboxHorizontalAlign = "left" | "center" | "right" | "justify";
+export type TextboxVerticalAlign = "top" | "middle" | "bottom";
+
 export interface TextboxStyle {
   bgColor: string;
   borderColor: string;
@@ -54,7 +57,8 @@ export interface TextboxStyle {
   textColor: string;
   fontSizePx: number;
   fontWeight: 400 | 500 | 600 | 700;
-  textAlign: "left" | "center" | "right";
+  textAlign: TextboxHorizontalAlign;
+  verticalAlign?: TextboxVerticalAlign;
   borderRadiusPx: number;
   fontFamily?: string;
 }
@@ -87,8 +91,19 @@ export const DEFAULT_TEXTBOX_STYLE: TextboxStyle = {
   fontSizePx: 13,
   fontWeight: 400,
   textAlign: "left",
+  verticalAlign: "top",
   borderRadiusPx: 6,
 };
+
+export function normalizeTextboxAlign(val: unknown): TextboxHorizontalAlign {
+  if (val === "center" || val === "right" || val === "justify") return val;
+  return "left";
+}
+
+export function normalizeTextboxVerticalAlign(val: unknown): TextboxVerticalAlign {
+  if (val === "middle" || val === "bottom") return val;
+  return "top";
+}
 
 export function createEmptyWorkbookAssets(): WorkbookAssets {
   return {

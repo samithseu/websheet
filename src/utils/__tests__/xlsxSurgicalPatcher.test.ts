@@ -335,4 +335,97 @@ describe("xlsxSurgicalPatcher", () => {
     expect(res.mode).toBe("rebuild");
     expect(res.fallbackReason).toBe("no-source-package");
   });
+
+  it("surgically patches one textbox alignment without clobbering sibling textbox or non-textbox shape", async () => {
+    const rawBytes = makeRichXlsxBytes();
+    const cfb = XLSX.CFB.read(rawBytes, { type: "array" });
+    const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <xdr:oneCellAnchor>
+    <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:ext cx="952500" cy="476250"/>
+    <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="Box1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/>
+      <xdr:txBody><a:bodyPr anchor="t"/><a:lstStyle/><a:p><a:pPr algn="l"/><a:r><a:t>Box 1</a:t></a:r></a:p></xdr:txBody>
+    </xdr:sp><xdr:clientData/>
+  </xdr:oneCellAnchor>
+  <xdr:oneCellAnchor>
+    <xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:ext cx="952500" cy="476250"/>
+    <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="Box2"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/>
+      <xdr:txBody><a:bodyPr anchor="b"/><a:lstStyle/><a:p><a:pPr algn="r"/><a:r><a:t>Box 2</a:t></a:r></a:p></xdr:txBody>
+    </xdr:sp><xdr:clientData/>
+  </xdr:oneCellAnchor>
+  <xdr:twoCellAnchor>
+    <xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:to><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+    <xdr:cxnSp><xdr:nvCxnSpPr><xdr:cNvPr id="4" name="Arrow1"/><xdr:cNvCxnSpPr/></xdr:nvCxnSpPr><xdr:spPr><a:prstGeom prst="line"><a:avLst/></a:prstGeom></xdr:spPr></xdr:cxnSp>
+    <xdr:clientData/>
+  </xdr:twoCellAnchor>
+</xdr:wsDr>`;
+    XLSX.CFB.utils.cfb_add(cfb, "/xl/drawings/drawing1.xml", enc.encode(drawingXml));
+    const s1Rels = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDr1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`;
+    XLSX.CFB.utils.cfb_add(cfb, "/xl/worksheets/_rels/sheet1.xml.rels", enc.encode(s1Rels));
+    const s1Entry = XLSX.CFB.find(cfb, "/xl/worksheets/sheet1.xml");
+    const s1Xml = dec
+      .decode(s1Entry!.content as Uint8Array)
+      .replace("</worksheet>", `<drawing r:id="rIdDr1"/></worksheet>`);
+    XLSX.CFB.utils.cfb_add(cfb, "/xl/worksheets/sheet1.xml", enc.encode(s1Xml));
+    const ctEntry = XLSX.CFB.find(cfb, "/[Content_Types].xml");
+    const ctXml = dec
+      .decode(ctEntry!.content as Uint8Array)
+      .replace(
+        "</Types>",
+        `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`,
+      );
+    XLSX.CFB.utils.cfb_add(cfb, "/[Content_Types].xml", enc.encode(ctXml));
+    const pkgBytes = new Uint8Array(
+      XLSX.CFB.write(cfb, {
+        fileType: "zip",
+        type: "array",
+        compression: true,
+      }) as ArrayLike<number>,
+    );
+
+    const pkg = await readSpreadsheetPackage(new File([pkgBytes as BlobPart], "tbs.xlsx"));
+    // Zero-edit save stays passthrough-unchanged
+    const unchanged = exportWorkbookToXlsx(pkg.sheets, pkg.assets, {
+      xlsxSource: pkg.xlsxSource,
+    });
+    expect(unchanged.mode).toBe("passthrough-unchanged");
+
+    // Edit Box 1 alignment only
+    const nextAssets = structuredClone(pkg.assets);
+    const box1 = nextAssets.overlaysBySheet.Data.find(
+      (o) => o.kind === "textbox" && o.text === "Box 1",
+    );
+    expect(box1?.kind).toBe("textbox");
+    if (box1?.kind === "textbox") {
+      box1.style.textAlign = "center";
+      box1.style.verticalAlign = "middle";
+    }
+    const patched = exportWorkbookToXlsx(pkg.sheets, nextAssets, {
+      xlsxSource: pkg.xlsxSource,
+    });
+    expect(patched.mode).toBe("passthrough");
+
+    const outBytes = new Uint8Array(await patched.blob.arrayBuffer());
+    const outCfb = XLSX.CFB.read(outBytes, { type: "array" });
+    const outDrawing = dec.decode(
+      XLSX.CFB.find(outCfb, "/xl/drawings/drawing1.xml")!.content as Uint8Array,
+    );
+    expect(outDrawing).toContain("xdr:cxnSp");
+    expect(outDrawing).toContain('algn="ctr"');
+    expect(outDrawing).toContain('anchor="ctr"');
+    expect(outDrawing).toContain('algn="r"');
+    expect(outDrawing).toContain('anchor="b"');
+
+    const reimported = await readSpreadsheetPackage(new File([outBytes as BlobPart], "out.xlsx"));
+    const reBoxes = reimported.assets.overlaysBySheet.Data.filter((o) => o.kind === "textbox");
+    const r1 = reBoxes.find((o) => o.text === "Box 1");
+    const r2 = reBoxes.find((o) => o.text === "Box 2");
+    expect(r1?.style.textAlign).toBe("center");
+    expect(r1?.style.verticalAlign).toBe("middle");
+    expect(r2?.style.textAlign).toBe("right");
+    expect(r2?.style.verticalAlign).toBe("bottom");
+  });
 });

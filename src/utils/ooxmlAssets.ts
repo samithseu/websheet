@@ -9,19 +9,52 @@ import {
 import {
   DEFAULT_TEXTBOX_STYLE,
   createEmptyWorkbookAssets,
+  normalizeTextboxAlign,
+  normalizeTextboxVerticalAlign,
   type AllowedImageMime,
   type AnchorPoint,
   type FloatingImageObject,
   type ImageExt,
   type MediaAsset,
   type SheetOverlayObject,
+  type TextboxHorizontalAlign,
   type TextboxObject,
+  type TextboxVerticalAlign,
   type WorkbookAssets,
 } from "../types/workbookAssets";
 import { resolveFontAlias, sanitizeFontFamily } from "./fontRegistry";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per asset
 export const MAX_WORKBOOK_MEDIA_BYTES = 50 * 1024 * 1024; // 50 MB total workbook media
+
+const H_ALIGN_FROM_OOXML: Record<string, TextboxHorizontalAlign> = {
+  l: "left",
+  ctr: "center",
+  r: "right",
+  just: "justify",
+  justLow: "justify",
+  dist: "justify",
+  thaiDist: "justify",
+};
+
+const V_ALIGN_FROM_OOXML: Record<string, TextboxVerticalAlign> = {
+  t: "top",
+  ctr: "middle",
+  b: "bottom",
+};
+
+const H_ALIGN_TO_OOXML: Record<TextboxHorizontalAlign, string> = {
+  left: "l",
+  center: "ctr",
+  right: "r",
+  justify: "just",
+};
+
+const V_ALIGN_TO_OOXML: Record<TextboxVerticalAlign, string> = {
+  top: "t",
+  middle: "ctr",
+  bottom: "b",
+};
 
 const EMU_PER_PX = 9525;
 const DEFAULT_COL_WIDTH_PX = 100;
@@ -943,12 +976,34 @@ export async function extractAssetsFromXlsxBuffer(
           const isTextbox = cNvSpPr?.getAttribute("txBox") === "1" || Boolean(txBody);
           if (!isTextbox || !txBody) return;
 
-          const paragraphs = getByLocalName(txBody, "p").map((p) =>
+          const pEls = getByLocalName(txBody, "p");
+          const paragraphs = pEls.map((p) =>
             getByLocalName(p, "t")
               .map((t) => t.textContent ?? "")
               .join(""),
           );
           const text = paragraphs.join("\n");
+
+          let rawAlgn: string | null = null;
+          for (const p of pEls) {
+            const algnAttr = firstChildLocal(p, "pPr")?.getAttribute("algn");
+            if (algnAttr) {
+              rawAlgn = algnAttr;
+              break;
+            }
+          }
+          if (!rawAlgn) {
+            const lstStyle = firstChildLocal(txBody, "lstStyle");
+            rawAlgn =
+              (lstStyle && firstChildLocal(lstStyle, "lvl1pPr")?.getAttribute("algn")) ||
+              (lstStyle && firstChildLocal(lstStyle, "defPPr")?.getAttribute("algn")) ||
+              null;
+          }
+          const textAlign: TextboxHorizontalAlign =
+            (rawAlgn && H_ALIGN_FROM_OOXML[rawAlgn]) || "left";
+          const rawAnchor = firstChildLocal(txBody, "bodyPr")?.getAttribute("anchor");
+          const verticalAlign: TextboxVerticalAlign =
+            (rawAnchor && V_ALIGN_FROM_OOXML[rawAnchor]) || "top";
 
           const spPr = firstChildLocal(spEl, "spPr");
           const solidFill = spPr ? firstChildLocal(spPr, "solidFill") : null;
@@ -992,6 +1047,8 @@ export async function extractAssetsFromXlsxBuffer(
               ...DEFAULT_TEXTBOX_STYLE,
               bgColor: srgb ? `#${srgb}` : DEFAULT_TEXTBOX_STYLE.bgColor,
               borderColor: lnColor ? `#${lnColor}` : DEFAULT_TEXTBOX_STYLE.borderColor,
+              textAlign,
+              verticalAlign,
               ...(tbFontFamily ? { fontFamily: tbFontFamily } : {}),
             },
             zIndex: overlays.length + 1,
@@ -1122,8 +1179,8 @@ export function buildDrawingAnchorsXml(
       const textHex = hexToRgb6(item.style.textColor, "27272A");
       const fontSz = Math.round(item.style.fontSizePx * 75);
       const bold = item.style.fontWeight >= 600 ? ` b="1"` : "";
-      const alignMap: Record<string, string> = { left: "l", center: "ctr", right: "r" };
-      const algn = alignMap[item.style.textAlign] || "l";
+      const algn = H_ALIGN_TO_OOXML[normalizeTextboxAlign(item.style.textAlign)];
+      const vAnchor = V_ALIGN_TO_OOXML[normalizeTextboxVerticalAlign(item.style.verticalAlign)];
       const safeFont = item.style.fontFamily ? sanitizeFontFamily(item.style.fontFamily) : "";
       const fontRunXml = safeFont
         ? `<a:latin typeface="${escapeXml(safeFont)}"/><a:cs typeface="${escapeXml(safeFont)}"/>`
@@ -1136,7 +1193,7 @@ export function buildDrawingAnchorsXml(
         )
         .join("");
 
-      return `<xdr:oneCellAnchor>${fromXml}${extXml}<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="${idNum}" name="Textbox ${idx + 1}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${pxToEmu(item.widthPx)}" cy="${pxToEmu(item.heightPx)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:ln w="${Math.round(item.style.borderWidth * 9525)}"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:ln></xdr:spPr><xdr:txBody><a:bodyPr wrap="square" rtlCol="0"/><a:lstStyle/>${paragraphs}</xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor>`;
+      return `<xdr:oneCellAnchor>${fromXml}${extXml}<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="${idNum}" name="Textbox ${idx + 1}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${pxToEmu(item.widthPx)}" cy="${pxToEmu(item.heightPx)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:ln w="${Math.round(item.style.borderWidth * 9525)}"><a:solidFill><a:srgbClr val="${borderHex}"/></a:solidFill></a:ln></xdr:spPr><xdr:txBody><a:bodyPr wrap="square" rtlCol="0" anchor="${vAnchor}"/><a:lstStyle/>${paragraphs}</xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor>`;
     })
     .join("");
 }

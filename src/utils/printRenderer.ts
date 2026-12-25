@@ -5,7 +5,18 @@ import type {
   XSpreadsheetSheet,
   XSpreadsheetStyle,
 } from "../types/spreadsheet";
-import type { WorkbookAssets } from "../types/workbookAssets";
+import {
+  normalizeTextboxAlign,
+  normalizeTextboxVerticalAlign,
+  type TextboxVerticalAlign,
+  type WorkbookAssets,
+} from "../types/workbookAssets";
+
+const V_ALIGN_TO_CSS: Record<TextboxVerticalAlign, string> = {
+  top: "flex-start",
+  middle: "center",
+  bottom: "flex-end",
+};
 import { collectWorkbookFontNames, ensureFontLoaded, formatCssFontFamily } from "./fontRegistry";
 import {
   adaptSheetsToFormulaSources,
@@ -587,10 +598,12 @@ export function generatePrintPages(
           overlaysHtml += `<img src="${escapeHtml(url)}" alt="${escapeHtml(ov.altText)}" style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;object-fit:contain;z-index:${ov.zIndex};" />`;
         } else {
           const s = ov.style;
+          const hAlign = normalizeTextboxAlign(s.textAlign);
+          const vJustify = V_ALIGN_TO_CSS[normalizeTextboxVerticalAlign(s.verticalAlign)];
           const tbFontCss = s.fontFamily
             ? `font-family:${escapeHtml(formatCssFontFamily(s.fontFamily))};`
             : "";
-          overlaysHtml += `<div style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;background:${escapeHtml(s.bgColor)};border:${s.borderWidth}px solid ${escapeHtml(s.borderColor)};color:${escapeHtml(s.textColor)};${tbFontCss}font-size:${s.fontSizePx * scale}px;font-weight:${s.fontWeight};text-align:${s.textAlign};border-radius:${s.borderRadiusPx * scale}px;padding:${6 * scale}px;white-space:pre-wrap;overflow:hidden;box-sizing:border-box;z-index:${ov.zIndex};">${escapeHtml(ov.text)}</div>`;
+          overlaysHtml += `<div style="position:absolute;left:${pos.x}px;top:${pos.y}px;width:${w}px;height:${h}px;display:flex;flex-direction:column;justify-content:${vJustify};background:${escapeHtml(s.bgColor)};border:${s.borderWidth}px solid ${escapeHtml(s.borderColor)};color:${escapeHtml(s.textColor)};${tbFontCss}font-size:${s.fontSizePx * scale}px;font-weight:${s.fontWeight};text-align:${hAlign};line-height:1.4;border-radius:${s.borderRadiusPx * scale}px;padding:${6 * scale}px;overflow:hidden;box-sizing:border-box;z-index:${ov.zIndex};"><div style="width:100%;white-space:pre-wrap;word-break:break-word;">${escapeHtml(ov.text)}</div></div>`;
         }
       }
 

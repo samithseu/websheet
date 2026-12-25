@@ -563,4 +563,122 @@ describe("ooxmlAssets", () => {
     expect(twice[0].cols?.len).toBe(77);
     expect(twice[0].rows.len).toBe(1050);
   });
+
+  it("round-trips textbox horizontal and vertical alignment and handles OOXML fallbacks", async () => {
+    const cases = [
+      { id: "tb_1", h: "left" as const, v: "top" as const, algn: "l", anchor: "t" },
+      { id: "tb_2", h: "center" as const, v: "middle" as const, algn: "ctr", anchor: "ctr" },
+      { id: "tb_3", h: "right" as const, v: "bottom" as const, algn: "r", anchor: "b" },
+      { id: "tb_4", h: "justify" as const, v: "middle" as const, algn: "just", anchor: "ctr" },
+    ];
+    const sheets: XSpreadsheetData = [{ name: "Align", rows: {}, cols: { len: 10 } }];
+    const assets: WorkbookAssets = {
+      media: {},
+      overlaysBySheet: {
+        Align: cases.map((c, idx) => ({
+          id: c.id,
+          kind: "textbox" as const,
+          sheetName: "Align",
+          from: { col: idx, row: 0, colOffPx: 0, rowOffPx: 0 },
+          widthPx: 140,
+          heightPx: 60,
+          text: `${c.h}-${c.v}`,
+          style: {
+            ...DEFAULT_TEXTBOX_STYLE,
+            textAlign: c.h,
+            verticalAlign: c.v,
+          },
+          zIndex: idx + 1,
+        })),
+      },
+    };
+
+    const blob = workbookToXlsxBlobWithAssets(sheets, assets);
+    const outBytes = new Uint8Array(await blob.arrayBuffer());
+    const cfb = XLSX.CFB.read(outBytes, { type: "array" });
+    const drawingXml = new TextDecoder().decode(
+      XLSX.CFB.find(cfb, "/xl/drawings/drawing1.xml")!.content as Uint8Array,
+    );
+    for (const c of cases) {
+      expect(drawingXml).toContain(`algn="${c.algn}"`);
+      expect(drawingXml).toContain(`anchor="${c.anchor}"`);
+    }
+
+    const reimported = await readSpreadsheetPackage(new File([outBytes], "align.xlsx"));
+    const overlays = reimported.assets.overlaysBySheet.Align ?? [];
+    expect(overlays).toHaveLength(4);
+    for (const c of cases) {
+      const match = overlays.find((o) => o.kind === "textbox" && o.text === `${c.h}-${c.v}`);
+      expect(match?.kind === "textbox" && match.style.textAlign).toBe(c.h);
+      expect(match?.kind === "textbox" && match.style.verticalAlign).toBe(c.v);
+    }
+
+    // Import fallback cases: justLow -> justify, dist -> justify, lstStyle/lvl1pPr -> right, missing -> left/top
+    const wb = xSpreadsheetToWorkbook(sheets);
+    const raw = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+    const baseCfb = XLSX.CFB.read(raw, { type: "array" });
+    const customDrawing = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <xdr:oneCellAnchor>
+    <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:ext cx="952500" cy="476250"/>
+    <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="2" name="JustLow"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/>
+      <xdr:txBody><a:bodyPr anchor="b"/><a:lstStyle/><a:p><a:pPr algn="justLow"/><a:r><a:t>JL</a:t></a:r></a:p></xdr:txBody>
+    </xdr:sp><xdr:clientData/>
+  </xdr:oneCellAnchor>
+  <xdr:oneCellAnchor>
+    <xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:ext cx="952500" cy="476250"/>
+    <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="Dist"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/>
+      <xdr:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="dist"/><a:r><a:t>DIST</a:t></a:r></a:p></xdr:txBody>
+    </xdr:sp><xdr:clientData/>
+  </xdr:oneCellAnchor>
+  <xdr:oneCellAnchor>
+    <xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:ext cx="952500" cy="476250"/>
+    <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="4" name="Lst"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/>
+      <xdr:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr algn="r"/></a:lstStyle><a:p><a:r><a:t>LST</a:t></a:r></a:p></xdr:txBody>
+    </xdr:sp><xdr:clientData/>
+  </xdr:oneCellAnchor>
+  <xdr:oneCellAnchor>
+    <xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:ext cx="952500" cy="476250"/>
+    <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="5" name="Def"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/>
+      <xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>DEF</a:t></a:r></a:p></xdr:txBody>
+    </xdr:sp><xdr:clientData/>
+  </xdr:oneCellAnchor>
+</xdr:wsDr>`;
+    XLSX.CFB.utils.cfb_add(
+      baseCfb,
+      "/xl/drawings/drawing1.xml",
+      new TextEncoder().encode(customDrawing),
+    );
+    XLSX.CFB.utils.cfb_add(
+      baseCfb,
+      "/xl/worksheets/_rels/sheet1.xml.rels",
+      new TextEncoder().encode(
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+      ),
+    );
+    const customZip = new Uint8Array(
+      XLSX.CFB.write(baseCfb, { fileType: "zip", type: "array", compression: true }) as number[],
+    );
+    const parsed = await extractAssetsFromXlsxBuffer(customZip.buffer, wb, [
+      { name: "Align", rows: {} },
+    ]);
+    const list = parsed.assets.overlaysBySheet.Align ?? [];
+    const byText = (t: string) => list.find((o) => o.kind === "textbox" && o.text === t);
+    const getStyle = (t: string) => {
+      const found = byText(t);
+      return found?.kind === "textbox" ? found.style : undefined;
+    };
+    expect(getStyle("JL")?.textAlign).toBe("justify");
+    expect(getStyle("JL")?.verticalAlign).toBe("bottom");
+    expect(getStyle("DIST")?.textAlign).toBe("justify");
+    expect(getStyle("DIST")?.verticalAlign).toBe("middle");
+    expect(getStyle("LST")?.textAlign).toBe("right");
+    expect(getStyle("LST")?.verticalAlign).toBe("top");
+    expect(getStyle("DEF")?.textAlign).toBe("left");
+    expect(getStyle("DEF")?.verticalAlign).toBe("top");
+  });
 });

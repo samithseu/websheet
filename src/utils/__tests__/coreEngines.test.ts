@@ -692,4 +692,73 @@ describe("columnAutofit & printRenderer", () => {
     await clearSessionSnapshot();
     expect(await readStoreKeys(DB_NAME, DB_VERSION, SOURCE_STORE_NAME)).toEqual([]);
   });
+
+  it("renders textbox horizontal/vertical alignment in printRenderer and defaults missing legacy values", () => {
+    const sheets: XSpreadsheetData = [{ name: "AlignPrint", rows: {} }];
+    const pages = generatePrintPages(
+      sheets,
+      0,
+      null,
+      {
+        paperSizeId: "letter",
+        orientation: "portrait",
+        marginId: "normal",
+        scope: "active-sheet",
+        scaleMode: "fit-width",
+        showGridlines: true,
+      },
+      {
+        media: {},
+        overlaysBySheet: {
+          AlignPrint: [
+            {
+              id: "tb_just_bottom",
+              kind: "textbox",
+              sheetName: "AlignPrint",
+              from: { col: 0, row: 0, colOffPx: 0, rowOffPx: 0 },
+              widthPx: 160,
+              heightPx: 80,
+              text: "Aligned",
+              style: {
+                bgColor: "#ffffff",
+                borderColor: "#d4d4d8",
+                borderWidth: 1,
+                textColor: "#27272a",
+                fontSizePx: 13,
+                fontWeight: 400,
+                textAlign: "justify",
+                verticalAlign: "bottom",
+                borderRadiusPx: 6,
+              },
+              zIndex: 1,
+            },
+            {
+              id: "tb_legacy",
+              kind: "textbox",
+              sheetName: "AlignPrint",
+              from: { col: 2, row: 0, colOffPx: 0, rowOffPx: 0 },
+              widthPx: 160,
+              heightPx: 80,
+              text: "Legacy",
+              style: {
+                bgColor: "#ffffff",
+                borderColor: "#d4d4d8",
+                borderWidth: 1,
+                textColor: "#27272a",
+                fontSizePx: 13,
+                fontWeight: 400,
+                textAlign: "bogus" as unknown as "left",
+                borderRadiusPx: 6,
+              },
+              zIndex: 2,
+            },
+          ],
+        },
+      },
+    );
+    expect(pages[0].html).toContain("text-align:justify");
+    expect(pages[0].html).toContain("justify-content:flex-end");
+    expect(pages[0].html).toContain("text-align:left");
+    expect(pages[0].html).toContain("justify-content:flex-start");
+  });
 });
