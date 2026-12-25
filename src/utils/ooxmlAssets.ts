@@ -1001,10 +1001,14 @@ export async function extractAssetsFromXlsxBuffer(
               null;
           }
           const textAlign: TextboxHorizontalAlign =
-            (rawAlgn && H_ALIGN_FROM_OOXML[rawAlgn]) || "left";
+            rawAlgn && Object.hasOwn(H_ALIGN_FROM_OOXML, rawAlgn)
+              ? H_ALIGN_FROM_OOXML[rawAlgn]
+              : "left";
           const rawAnchor = firstChildLocal(txBody, "bodyPr")?.getAttribute("anchor");
           const verticalAlign: TextboxVerticalAlign =
-            (rawAnchor && V_ALIGN_FROM_OOXML[rawAnchor]) || "top";
+            rawAnchor && Object.hasOwn(V_ALIGN_FROM_OOXML, rawAnchor)
+              ? V_ALIGN_FROM_OOXML[rawAnchor]
+              : "top";
 
           const spPr = firstChildLocal(spEl, "spPr");
           const solidFill = spPr ? firstChildLocal(spPr, "solidFill") : null;
