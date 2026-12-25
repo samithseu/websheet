@@ -19,19 +19,6 @@ export class CellImageCache {
   private pendingRafId: number | null = null;
   private pendingOnReady: (() => void) | null = null;
 
-  getUrl(asset: MediaAsset): string {
-    const existing = this.entries.get(asset.id);
-    if (existing) {
-      this.touch(asset.id, existing);
-      return existing.url;
-    }
-    const blob = new Blob([asset.bytes as BlobPart], { type: asset.mimeType });
-    const url = URL.createObjectURL(blob);
-    const entry: CacheEntry = { url, image: null, loading: false, failed: false };
-    this.set(asset.id, entry);
-    return url;
-  }
-
   getDrawable(asset: MediaAsset, onReady: () => void): ImageBitmap | HTMLImageElement | null {
     const existing = this.entries.get(asset.id);
     if (existing) {

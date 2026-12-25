@@ -4,10 +4,6 @@ import "x-data-spreadsheet/dist/xspreadsheet.css";
 import "./index.css";
 import App from "./App.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { initTheme } from "./utils/theme";
-
-// Initialize theme preference & OS media listener before React mount
-initTheme();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

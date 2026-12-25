@@ -44,7 +44,6 @@ export interface FloatingImageObject {
   heightPx: number;
   altText: string;
   zIndex: number;
-  rotationDeg?: number;
 }
 
 export type TextboxHorizontalAlign = "left" | "center" | "right" | "justify";

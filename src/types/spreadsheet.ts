@@ -240,24 +240,22 @@ export interface XSpreadsheetBottombarItem {
   el?: HTMLElement;
 }
 
+export interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
 export interface XSpreadsheetBottombar {
   /** @deprecated Kept optional during transition; prefer `items` and callback hooks. */
   menu?: {
     items?: Array<{ el?: HTMLElement }>;
   };
-  menuEl?: HTMLElement;
   items?: XSpreadsheetBottombarItem[];
   dataNames?: string[];
   activeEl?: XSpreadsheetBottombarItem;
   deleteEl?: XSpreadsheetBottombarItem;
   moreEl?: { reset?: (names: string[]) => void };
-  addItem?: (name: string, active?: boolean) => void;
-  deleteItem?: () => [number, number] | [number];
-  clickSwap?: (item: XSpreadsheetBottombarItem) => void;
-  clickSwap2?: (item: XSpreadsheetBottombarItem) => void;
-  addFunc?: () => void;
   swapFunc?: (index: number) => void;
-  deleteFunc?: () => void;
   updateFunc?: (index: number, value: string) => void;
 }
 

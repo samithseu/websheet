@@ -35,17 +35,11 @@
       (function () {
         try {
           var pref = localStorage.getItem("websheet:theme") || "system";
-          var dark =
-            pref === "dark" ||
-            (pref === "system" &&
-              window.matchMedia &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
           if (pref === "light" || pref === "dark") {
             document.documentElement.dataset.theme = pref;
           } else {
             document.documentElement.removeAttribute("data-theme");
           }
-          document.documentElement.style.colorScheme = dark ? "dark" : "light";
         } catch (e) {}
       })();
     </script>

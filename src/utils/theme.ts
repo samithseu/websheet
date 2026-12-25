@@ -73,7 +73,6 @@ function applyDomTheme(pref: ThemePreference, resolved: ResolvedTheme) {
   } else {
     root.removeAttribute("data-theme");
   }
-  root.style.colorScheme = resolved;
   syncThemeColorMeta(resolved);
 }
 

@@ -64,7 +64,6 @@ body,
   scrollbar-color: var(--edge) transparent;
 }
 
-.scrollbar-gutter-stable,
 dialog .overflow-y-auto {
   scrollbar-gutter: stable;
 }
@@ -132,21 +131,11 @@ dialog .overflow-y-auto {
 
 /* x-data-spreadsheet chrome — token-driven Light & Dark theme */
 .x-spreadsheet {
-  --ws-grid-accent: var(--accent);
+  --ws-grid-accent: light-dark(var(--accent), var(--accent-text));
   font-family: inherit !important;
   background-color: var(--paper) !important;
   color: var(--ink) !important;
   border-top: 1px solid var(--line);
-}
-
-:where(:root[data-theme="dark"]) .x-spreadsheet {
-  --ws-grid-accent: var(--accent-text);
-}
-
-@media (prefers-color-scheme: dark) {
-  :where(:root:not([data-theme="light"])) .x-spreadsheet {
-    --ws-grid-accent: var(--accent-text);
-  }
 }
 
 .x-spreadsheet-sheet {
@@ -292,97 +281,45 @@ dialog .overflow-y-auto {
   text-align: center;
 }
 
-/* Color palette, border palette & sort-filter chrome in Dark & OS-Dark */
-:where(:root[data-theme="dark"]) .x-spreadsheet-color-palette,
-:where(:root[data-theme="dark"]) .x-spreadsheet-border-palette,
-:where(:root[data-theme="dark"]) .x-spreadsheet-sort-filter {
+/* Color palette, border palette & sort-filter chrome — token-driven */
+.x-spreadsheet-color-palette,
+.x-spreadsheet-border-palette,
+.x-spreadsheet-sort-filter {
   background-color: var(--paper) !important;
   color: var(--ink) !important;
 }
 
-:where(:root[data-theme="dark"]) .x-spreadsheet-color-palette table,
-:where(:root[data-theme="dark"]) .x-spreadsheet-border-palette table {
+.x-spreadsheet-color-palette table,
+.x-spreadsheet-border-palette table {
   background: var(--paper) !important;
 }
 
-:where(:root[data-theme="dark"]) .x-spreadsheet-color-palette table td:hover {
+.x-spreadsheet-color-palette table td:hover {
   border-color: var(--edge) !important;
 }
 
-:where(:root[data-theme="dark"]) .x-spreadsheet-border-palette .x-spreadsheet-border-palette-left {
+.x-spreadsheet-border-palette .x-spreadsheet-border-palette-left {
   border-right-color: var(--line) !important;
 }
 
-:where(:root[data-theme="dark"])
-  .x-spreadsheet-border-palette
+.x-spreadsheet-border-palette
   .x-spreadsheet-border-palette-left
   .x-spreadsheet-border-palette-cell:hover {
   background-color: var(--fill) !important;
 }
 
-:where(:root[data-theme="dark"]) .x-spreadsheet-sort-filter {
+.x-spreadsheet-sort-filter {
   border: 1px solid var(--edge) !important;
 }
 
-:where(:root[data-theme="dark"]) .x-spreadsheet-sort-filter .x-spreadsheet-filter {
+.x-spreadsheet-sort-filter .x-spreadsheet-filter {
   border-color: var(--line) !important;
 }
 
-:where(:root[data-theme="dark"])
-  .x-spreadsheet-sort-filter
-  .x-spreadsheet-filter
-  .x-spreadsheet-header {
+.x-spreadsheet-sort-filter .x-spreadsheet-filter .x-spreadsheet-header {
   background: var(--fill) !important;
   border-bottom-color: var(--line) !important;
   color: var(--ink) !important;
-}
-
-@media (prefers-color-scheme: dark) {
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-color-palette,
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-border-palette,
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-sort-filter {
-    background-color: var(--paper) !important;
-    color: var(--ink) !important;
-  }
-
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-color-palette table,
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-border-palette table {
-    background: var(--paper) !important;
-  }
-
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-color-palette table td:hover {
-    border-color: var(--edge) !important;
-  }
-
-  :where(:root:not([data-theme="light"]))
-    .x-spreadsheet-border-palette
-    .x-spreadsheet-border-palette-left {
-    border-right-color: var(--line) !important;
-  }
-
-  :where(:root:not([data-theme="light"]))
-    .x-spreadsheet-border-palette
-    .x-spreadsheet-border-palette-left
-    .x-spreadsheet-border-palette-cell:hover {
-    background-color: var(--fill) !important;
-  }
-
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-sort-filter {
-    border: 1px solid var(--edge) !important;
-  }
-
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-sort-filter .x-spreadsheet-filter {
-    border-color: var(--line) !important;
-  }
-
-  :where(:root:not([data-theme="light"]))
-    .x-spreadsheet-sort-filter
-    .x-spreadsheet-filter
-    .x-spreadsheet-header {
-    background: var(--fill) !important;
-    border-bottom-color: var(--line) !important;
-    color: var(--ink) !important;
-  }
 }
 
 .x-spreadsheet-bottombar {
@@ -417,20 +354,8 @@ dialog .overflow-y-auto {
 
 /* Theme-aware selection & autofill handle overrides (must remain unlayered to beat xspreadsheet.css) */
 .x-spreadsheet-selector {
-  --ws-grid-selection-bg: rgba(0, 110, 232, 0.1);
-  --ws-grid-autofill-bg: rgba(0, 110, 232, 0.08);
-}
-
-:where(:root[data-theme="dark"]) .x-spreadsheet-selector {
-  --ws-grid-selection-bg: rgba(96, 165, 250, 0.16);
-  --ws-grid-autofill-bg: rgba(96, 165, 250, 0.14);
-}
-
-@media (prefers-color-scheme: dark) {
-  :where(:root:not([data-theme="light"])) .x-spreadsheet-selector {
-    --ws-grid-selection-bg: rgba(96, 165, 250, 0.16);
-    --ws-grid-autofill-bg: rgba(96, 165, 250, 0.14);
-  }
+  --ws-grid-selection-bg: light-dark(rgba(0, 110, 232, 0.1), rgba(96, 165, 250, 0.16));
+  --ws-grid-autofill-bg: light-dark(rgba(0, 110, 232, 0.08), rgba(96, 165, 250, 0.14));
 }
 
 .x-spreadsheet-selector .x-spreadsheet-selector-area {

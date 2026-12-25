@@ -572,20 +572,6 @@ export function createEmptySheet(name = "Sheet1"): XSpreadsheetSheet {
   };
 }
 
-/**
- * Reads any spreadsheet file (File / Blob / ArrayBuffer) into a SheetJS Workbook
- */
-export async function readSpreadsheetFile(file: File | Blob): Promise<XLSX.WorkBook> {
-  const arrayBuffer = await file.arrayBuffer();
-  return XLSX.read(arrayBuffer, {
-    type: "array",
-    cellFormula: true,
-    cellStyles: true,
-    cellNF: true,
-    cellDates: true,
-  });
-}
-
 function isZipBuffer(buffer: ArrayBuffer): boolean {
   if (buffer.byteLength < 4) return false;
   const view = new Uint8Array(buffer, 0, 4);
@@ -689,19 +675,6 @@ export function workbookToXlsxBlobWithAssets(
   options?: { xlsxSource?: XlsxSourcePackage; sheetStructureMutated?: boolean },
 ): Blob {
   return exportWorkbookToXlsx(sheets, assets, options).blob;
-}
-
-/**
- * Exports workbook as binary XLSX blob
- */
-export function workbookToXlsxBlob(wb: XLSX.WorkBook): Blob {
-  const wbout = XLSX.write(wb, {
-    bookType: "xlsx",
-    type: "array",
-  });
-  return new Blob([wbout], {
-    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
 }
 
 /**

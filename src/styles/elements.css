@@ -106,18 +106,11 @@
   .ui-link {
     color: inherit;
     text-decoration-line: underline;
-    -webkit-text-decoration-color: currentColor;
-    text-decoration-color: currentColor;
+    -webkit-text-decoration-color: color-mix(in oklab, currentColor 30%, transparent);
+    text-decoration-color: color-mix(in oklab, currentColor 30%, transparent);
     text-underline-offset: 3px;
     text-decoration-thickness: 1px;
     transition: text-decoration-color var(--transition-duration-fast) var(--ease-default);
-  }
-
-  @supports (color: color-mix(in oklab, red, red)) {
-    .ui-link {
-      -webkit-text-decoration-color: color-mix(in oklab, currentColor 30%, transparent);
-      text-decoration-color: color-mix(in oklab, currentColor 30%, transparent);
-    }
   }
 
   .ui-link:hover {
@@ -159,11 +152,6 @@
     line-height: 1rem;
   }
 
-  .ui-btn-lg {
-    min-height: 2.75rem;
-    padding: 0.625rem 1.25rem;
-  }
-
   :is(.ui-btn, .ui-btn-primary, .ui-btn-secondary, .ui-btn-danger, .ui-btn-tone) svg {
     width: 1rem;
     height: 1rem;
@@ -187,8 +175,8 @@
     color: var(--accent-ink);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      inset 0 -2px 0 rgba(0, 0, 0, 0.18),
-      0 1px 2px rgba(0, 0, 0, 0.14);
+      inset 0 -2px 0 light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.2)),
+      0 1px 2px light-dark(rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0.22));
   }
 
   @media (hover: hover) {
@@ -198,32 +186,7 @@
   }
 
   .ui-btn-primary:active {
-    box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.18);
-  }
-
-  :where(:root[data-theme="dark"]) .ui-btn-primary {
-    border-color: var(--accent);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.28),
-      inset 0 -2px 0 rgba(0, 0, 0, 0.2),
-      0 1px 2px rgba(0, 0, 0, 0.22);
-  }
-
-  :where(:root[data-theme="dark"]) .ui-btn-primary:active {
-    box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.3);
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :where(:root:not([data-theme="light"])) .ui-btn-primary {
-      border-color: var(--accent);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.28),
-        inset 0 -2px 0 rgba(0, 0, 0, 0.2),
-        0 1px 2px rgba(0, 0, 0, 0.22);
-    }
-    :where(:root:not([data-theme="light"])) .ui-btn-primary:active {
-      box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.3);
-    }
+    box-shadow: inset 0 1px 0 light-dark(rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0.3));
   }
 
   .ui-btn-secondary {
@@ -231,9 +194,10 @@
     background: var(--paper);
     color: var(--ink);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.18),
-      inset 0 -2px 0 rgba(0, 0, 0, 0.12),
-      0 1px 2px rgba(0, 0, 0, 0.1);
+      inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.18), transparent),
+      inset 0 -2px 0
+        light-dark(rgba(0, 0, 0, 0.12), color-mix(in oklab, var(--edge) 70%, transparent)),
+      0 1px 2px light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.3));
   }
 
   @media (hover: hover) {
@@ -243,43 +207,7 @@
   }
 
   .ui-btn-secondary:active {
-    box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.1);
-  }
-
-  :where(:root[data-theme="dark"]) .ui-btn-secondary {
-    box-shadow:
-      inset 0 -2px 0 var(--edge),
-      0 1px 2px rgba(0, 0, 0, 0.3);
-  }
-
-  @supports (color: color-mix(in oklab, red, red)) {
-    :where(:root[data-theme="dark"]) .ui-btn-secondary {
-      box-shadow:
-        inset 0 -2px 0 color-mix(in oklab, var(--edge) 70%, transparent),
-        0 1px 2px rgba(0, 0, 0, 0.3);
-    }
-  }
-
-  :where(:root[data-theme="dark"]) .ui-btn-secondary:active {
-    box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.25);
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :where(:root:not([data-theme="light"])) .ui-btn-secondary {
-      box-shadow:
-        inset 0 -2px 0 var(--edge),
-        0 1px 2px rgba(0, 0, 0, 0.3);
-    }
-    @supports (color: color-mix(in oklab, red, red)) {
-      :where(:root:not([data-theme="light"])) .ui-btn-secondary {
-        box-shadow:
-          inset 0 -2px 0 color-mix(in oklab, var(--edge) 70%, transparent),
-          0 1px 2px rgba(0, 0, 0, 0.3);
-      }
-    }
-    :where(:root:not([data-theme="light"])) .ui-btn-secondary:active {
-      box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.25);
-    }
+    box-shadow: inset 0 1px 0 light-dark(rgba(0, 0, 0, 0.1), rgba(0, 0, 0, 0.25));
   }
 
   /* Solid Danger Button */
@@ -305,48 +233,23 @@
 
   /* Parameterized Soft-Tone Buttons */
   .ui-btn-tone {
-    background-color: var(--tone-tint, var(--surface));
-    border-color: var(--tone, var(--edge));
+    background-color: color-mix(in oklab, var(--tone) var(--tone-face, 16%), var(--tone-tint));
+    border-color: color-mix(in oklab, var(--tone) var(--tone-edge, 40%), transparent);
     color: var(--tone-text, var(--ink));
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.55),
-      inset 0 -2px 0 var(--tone, var(--edge)),
-      0 1px 2px rgba(0, 0, 0, 0.08);
-  }
-
-  @supports (color: color-mix(in oklab, red, red)) {
-    .ui-btn-tone {
-      background-color: color-mix(in oklab, var(--tone) var(--tone-face, 16%), var(--tone-tint));
-      border-color: color-mix(in oklab, var(--tone) var(--tone-edge, 40%), transparent);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.55),
-        inset 0 -2px 0 color-mix(in oklab, var(--tone) 30%, transparent),
-        0 1px 2px color-mix(in oklab, var(--tone) 20%, transparent);
-    }
+      inset 0 -2px 0 color-mix(in oklab, var(--tone) 30%, transparent),
+      0 1px 2px color-mix(in oklab, var(--tone) 20%, transparent);
   }
 
   @media (hover: hover) {
     .ui-btn-tone:hover {
-      background-color: var(--tone-tint, var(--fill));
-    }
-    @supports (color: color-mix(in oklab, red, red)) {
-      .ui-btn-tone:hover {
-        background-color: color-mix(in oklab, var(--tone) var(--tone-hover, 24%), var(--tone-tint));
-      }
+      background-color: color-mix(in oklab, var(--tone) var(--tone-hover, 24%), var(--tone-tint));
     }
   }
 
   .ui-btn-tone:active {
     box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.14);
-  }
-
-  .ui-btn-warning-soft {
-    --tone: var(--warning);
-    --tone-tint: var(--warning-tint);
-    --tone-face: 22%;
-    --tone-hover: 30%;
-    --tone-edge: 60%;
-    --tone-text: #953d00;
   }
 
   .ui-btn-danger-soft {
@@ -355,117 +258,20 @@
     --tone-face: 14%;
     --tone-hover: 20%;
     --tone-edge: 40%;
-    --tone-text: #9f0712;
-  }
-
-  :where(:root[data-theme="dark"]) .ui-btn-warning-soft {
-    --tone-hover: 28%;
-    --tone-edge: 45%;
-    --tone-text: #fcbb00;
+    --tone-text: light-dark(#9f0712, #ffa3a3);
   }
 
   :where(:root[data-theme="dark"]) .ui-btn-danger-soft {
     --tone-face: 22%;
     --tone-hover: 28%;
     --tone-edge: 45%;
-    --tone-text: #ffa3a3;
   }
 
   @media (prefers-color-scheme: dark) {
-    :where(:root:not([data-theme="light"])) .ui-btn-warning-soft {
-      --tone-hover: 28%;
-      --tone-edge: 45%;
-      --tone-text: #fcbb00;
-    }
     :where(:root:not([data-theme="light"])) .ui-btn-danger-soft {
       --tone-face: 22%;
       --tone-hover: 28%;
       --tone-edge: 45%;
-      --tone-text: #ffa3a3;
-    }
-  }
-
-  /* Scoped Glossy Pill Toolbar & Pill Controls */
-  .ui-pill-bar :is(.ui-btn-primary, .ui-btn-secondary, .ui-btn-danger, .ui-btn-tone),
-  .ui-pill-control {
-    border-radius: 9999px;
-  }
-
-  .ui-pill-bar .ui-btn-primary {
-    border-color: transparent;
-    box-shadow:
-      0 3px 4px rgba(0, 0, 0, 0.24),
-      0 0 0 1px var(--accent-ring),
-      inset 0 4px 6px rgba(255, 255, 255, 0.2),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.15),
-      inset 0 -8px 14px rgba(0, 0, 0, 0.15);
-  }
-
-  @media (hover: hover) {
-    .ui-pill-bar .ui-btn-primary:hover {
-      background-color: var(--accent-pill-hover);
-    }
-  }
-
-  .ui-pill-bar .ui-btn-primary:active {
-    box-shadow:
-      0 0 0 1px var(--accent-ring),
-      inset 0 2px 4px rgba(0, 0, 0, 0.2);
-  }
-
-  .ui-pill-control,
-  .ui-pill-bar .ui-btn-secondary {
-    background-color: var(--surface);
-    border-color: transparent;
-    box-shadow:
-      0 0 0 1px var(--edge),
-      inset 0 1px 0 rgba(255, 255, 255, 0.9),
-      0 1px 2px rgba(0, 0, 0, 0.06);
-  }
-
-  @media (hover: hover) {
-    .ui-pill-control:hover,
-    .ui-pill-bar .ui-btn-secondary:hover {
-      background-color: var(--fill);
-    }
-  }
-
-  .ui-pill-control:active,
-  .ui-pill-bar .ui-btn-secondary:active {
-    box-shadow:
-      0 0 0 1px var(--edge),
-      inset 0 1px 2px rgba(0, 0, 0, 0.12);
-  }
-
-  :where(:root[data-theme="dark"]) .ui-pill-control,
-  :where(:root[data-theme="dark"]) .ui-pill-bar .ui-btn-secondary {
-    box-shadow:
-      0 0 0 1px rgba(0, 0, 0, 0.4),
-      inset 0 1px 0 rgba(255, 255, 255, 0.1),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-  }
-
-  :where(:root[data-theme="dark"]) .ui-pill-control:active,
-  :where(:root[data-theme="dark"]) .ui-pill-bar .ui-btn-secondary:active {
-    box-shadow:
-      0 0 0 1px rgba(0, 0, 0, 0.45),
-      inset 0 1px 2px rgba(0, 0, 0, 0.35);
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :where(:root:not([data-theme="light"])) .ui-pill-control,
-    :where(:root:not([data-theme="light"])) .ui-pill-bar .ui-btn-secondary {
-      box-shadow:
-        0 0 0 1px rgba(0, 0, 0, 0.4),
-        inset 0 1px 0 rgba(255, 255, 255, 0.1),
-        inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-    }
-
-    :where(:root:not([data-theme="light"])) .ui-pill-control:active,
-    :where(:root:not([data-theme="light"])) .ui-pill-bar .ui-btn-secondary:active {
-      box-shadow:
-        0 0 0 1px rgba(0, 0, 0, 0.45),
-        inset 0 1px 2px rgba(0, 0, 0, 0.35);
     }
   }
 
@@ -524,8 +330,7 @@
     transform: scale(0.97);
   }
 
-  .ui-segment[aria-pressed="true"],
-  .ui-segment[aria-current="page"] {
+  .ui-segment[aria-pressed="true"] {
     background: var(--paper);
     color: var(--ink);
     box-shadow:
@@ -533,18 +338,8 @@
       inset 0 0 0 1px var(--edge);
   }
 
-  .ui-segment[aria-current="page"] {
-    background: var(--surface);
-    animation: 0.18s var(--ease-settle) ui-segment-settle;
-  }
-
-  .ui-segment[aria-current="page"] > svg {
-    animation: 0.18s var(--ease-settle) ui-icon-settle;
-  }
-
-  /* Inputs, Textareas, Selects & Check Controls */
+  /* Inputs, Selects & Check Controls */
   .ui-input,
-  .ui-textarea,
   .ui-select {
     display: block;
     width: 100%;
@@ -568,33 +363,21 @@
       font-size: var(--text-sm);
       line-height: 1.25rem;
     }
-    .ui-textarea {
-      font-size: var(--text-sm);
-      line-height: 1.4286;
-    }
   }
 
-  .ui-input::placeholder,
-  .ui-textarea::placeholder {
+  .ui-input::placeholder {
     color: var(--muted);
     opacity: 1;
   }
 
   .ui-input:focus-visible,
-  .ui-textarea:focus-visible,
   .ui-select:focus-visible {
     border-color: var(--ink);
     outline: 2px solid var(--ink);
     outline-offset: 2px;
   }
 
-  .ui-input[aria-invalid="true"],
-  .ui-textarea[aria-invalid="true"],
-  .ui-select[aria-invalid="true"] {
-    border-color: var(--danger);
-  }
-
-  :is(.ui-input, .ui-textarea, .ui-select):disabled {
+  :is(.ui-input, .ui-select):disabled {
     opacity: 0.6;
     cursor: not-allowed;
   }
@@ -624,23 +407,6 @@
     background: var(--success-tint);
     border-color: var(--success);
     color: var(--success-ink);
-  }
-
-  .ui-badge-warning {
-    background: var(--warning-tint);
-    border-color: var(--warning);
-    color: var(--warning-ink);
-  }
-
-  .ui-badge-danger {
-    background: var(--danger-tint);
-    border-color: var(--danger);
-    color: var(--danger-ink);
-  }
-
-  .ui-badge-info {
-    border-color: var(--info);
-    color: var(--ink);
   }
 
   .ui-status-dot {
@@ -778,23 +544,9 @@
     background: var(--paper);
     transform-origin: 0 0;
     box-shadow:
-      0 12px 32px -8px rgba(0, 0, 0, 0.16),
-      0 0 0 1px rgba(0, 0, 0, 0.02);
+      light-dark(0 12px 32px -8px rgba(0, 0, 0, 0.16), 0 16px 40px rgba(0, 0, 0, 0.5)),
+      0 0 0 1px light-dark(rgba(0, 0, 0, 0.02), rgba(0, 0, 0, 0.55));
     animation: 0.18s cubic-bezier(0.215, 0.61, 0.355, 1) ui-panel-in;
-  }
-
-  :where(:root[data-theme="dark"]) .ui-panel {
-    box-shadow:
-      0 16px 40px rgba(0, 0, 0, 0.5),
-      0 0 0 1px rgba(0, 0, 0, 0.55);
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :where(:root:not([data-theme="light"])) .ui-panel {
-      box-shadow:
-        0 16px 40px rgba(0, 0, 0, 0.5),
-        0 0 0 1px rgba(0, 0, 0, 0.55);
-    }
   }
 
   .ui-dock {
@@ -803,17 +555,11 @@
     align-items: center;
     border-radius: var(--radius-2xl);
     border: 1px solid var(--edge);
-    background: var(--paper);
+    background: color-mix(in oklab, var(--paper) 92%, transparent);
     padding: 0.25rem;
     box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.12);
     -webkit-backdrop-filter: blur(var(--blur-md));
     backdrop-filter: blur(var(--blur-md));
-  }
-
-  @supports (color: color-mix(in oklab, red, red)) {
-    .ui-dock {
-      background: color-mix(in oklab, var(--paper) 92%, transparent);
-    }
   }
 }
 
@@ -822,59 +568,5 @@
   0% {
     opacity: 0;
     transform: scale(0.96);
-  }
-}
-
-@keyframes ui-segment-settle {
-  0% {
-    opacity: 0.76;
-    transform: scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-@keyframes ui-icon-settle {
-  0% {
-    opacity: 0.55;
-    transform: scale(0.84) rotate(-5deg);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) rotate(0);
-  }
-}
-
-@keyframes ui-state-content {
-  0% {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ui-segment,
-  .ui-segment[aria-current="page"],
-  .ui-segment[aria-current="page"] > svg,
-  .ui-panel,
-  .ui-btn,
-  .ui-btn-primary,
-  .ui-btn-secondary,
-  .ui-btn-danger,
-  .ui-btn-tone,
-  .ui-btn-icon,
-  .ui-input,
-  .ui-textarea,
-  .ui-select,
-  .ui-link,
-  .theme-turn {
-    animation: none !important;
-    transition: none !important;
   }
 }
