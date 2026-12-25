@@ -140,6 +140,10 @@ export function App() {
 
   const dirtyRef = useRef(false);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeSheetIndexRef = useRef(0);
+  const sessionRevisionRef = useRef(0);
+  const inFlightRevisionRef = useRef(-1);
+  const savedRevisionRef = useRef(-1);
 
   // Stable refs for autosave / pagehide / keyboard shortcuts
   const stateRef = useRef({
@@ -187,7 +191,7 @@ export function App() {
     let cancelled = false;
     void initSessionDb().then(async () => {
       const snap = await loadSessionSnapshot();
-      if (!cancelled && snap && snap.sheets.length > 0) {
+      if (!cancelled && !stateRef.current.hasActiveSession && snap && snap.sheets.length > 0) {
         setRecoverableSnapshot(snap);
       }
     });
@@ -208,30 +212,67 @@ export function App() {
     gridRef.current?.setCanvasTheme(getCanvasThemePalette(nextResolved));
   }, []);
 
+  const persistSnapshotImmediate = useCallback(
+    async (
+      sheets: XSpreadsheetData,
+      assets: WorkbookAssets,
+      name: string,
+      activeIdx: number,
+      closed: ClosedSheetSnapshot[],
+      hadUnsaved: boolean,
+      revision: number,
+    ) => {
+      if (revision <= savedRevisionRef.current || revision <= inFlightRevisionRef.current) {
+        return;
+      }
+      const prevInFlight = inFlightRevisionRef.current;
+      inFlightRevisionRef.current = revision;
+      const snap: PersistedSessionSnapshot = {
+        schemaVersion: 1,
+        filename: name,
+        sheets,
+        assets,
+        activeSheetIndex: activeIdx,
+        closedSheets: closed,
+        savedAt: Date.now(),
+        hadUnsavedChanges: hadUnsaved,
+      };
+      const res = await saveSessionSnapshot(snap);
+      if (res.ok) {
+        if (revision > savedRevisionRef.current) savedRevisionRef.current = revision;
+        if (inFlightRevisionRef.current === revision) inFlightRevisionRef.current = -1;
+      } else {
+        if (inFlightRevisionRef.current === revision) inFlightRevisionRef.current = prevInFlight;
+      }
+      if (res.quotaWarning) {
+        showToast(res.quotaWarning, { tone: "warning", durationMs: 8000 });
+      }
+    },
+    [showToast],
+  );
+
   // Persist current session snapshot to IndexedDB
   const persistCurrentSession = useCallback(async () => {
     const st = stateRef.current;
     if (!st.hasActiveSession) return;
+    const revision = sessionRevisionRef.current;
+    if (revision <= savedRevisionRef.current || revision <= inFlightRevisionRef.current) return;
     const liveSheets = gridRef.current?.getData() ?? st.spreadsheetData;
-    const activeIdx = gridRef.current?.getActiveSheetIndex() ?? 0;
-    const snap: PersistedSessionSnapshot = {
-      schemaVersion: 1,
-      filename: st.filename,
-      sheets: liveSheets,
-      assets: st.workbookAssets,
-      activeSheetIndex: activeIdx,
-      closedSheets: st.closedSheets,
-      savedAt: Date.now(),
-      hadUnsavedChanges: dirtyRef.current,
-    };
-    const res = await saveSessionSnapshot(snap);
-    if (res.quotaWarning) {
-      showToast(res.quotaWarning, { tone: "warning", durationMs: 8000 });
-    }
-  }, [showToast]);
+    const activeIdx = gridRef.current?.getActiveSheetIndex() ?? activeSheetIndexRef.current;
+    await persistSnapshotImmediate(
+      liveSheets,
+      st.workbookAssets,
+      st.filename,
+      activeIdx,
+      st.closedSheets,
+      dirtyRef.current,
+      revision,
+    );
+  }, [persistSnapshotImmediate]);
 
   const scheduleAutosave = useCallback(() => {
     dirtyRef.current = true;
+    sessionRevisionRef.current += 1;
     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
     autosaveTimerRef.current = setTimeout(() => {
       autosaveTimerRef.current = null;
@@ -289,17 +330,28 @@ export function App() {
   // Recovery banner actions
   const recoverableSummary: RecoverableSessionSummary | null = useMemo(() => {
     if (!recoverableSnapshot) return null;
+    const mediaCount = Object.keys(recoverableSnapshot.assets?.media || {}).length;
+    const overlayCount = Object.values(recoverableSnapshot.assets?.overlaysBySheet || {}).reduce(
+      (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+      0,
+    );
     return {
       filename: recoverableSnapshot.filename,
       sheetCount: recoverableSnapshot.sheets.length,
       savedAt: recoverableSnapshot.savedAt,
-      assetCount: Object.keys(recoverableSnapshot.assets?.media || {}).length,
+      assetCount: mediaCount + overlayCount,
     };
   }, [recoverableSnapshot]);
 
   const handleRestoreSession = useCallback(() => {
     if (!recoverableSnapshot) return;
     const snap = recoverableSnapshot;
+    const targetIdx =
+      snap.activeSheetIndex > 0 && snap.activeSheetIndex < snap.sheets.length
+        ? snap.activeSheetIndex
+        : 0;
+    activeSheetIndexRef.current = targetIdx;
+    const alreadyInEditor = stateRef.current.currentView === "editor";
     setSpreadsheetData(snap.sheets);
     setWorkbookAssets(snap.assets ?? createEmptyWorkbookAssets());
     setClosedSheets(snap.closedSheets ?? []);
@@ -308,17 +360,19 @@ export function App() {
     setRecoverableSnapshot(null);
     setCurrentView("editor");
     dirtyRef.current = Boolean(snap.hadUnsavedChanges);
-    requestAnimationFrame(() => {
-      gridRef.current?.loadData(snap.sheets);
-      if (snap.activeSheetIndex > 0 && snap.activeSheetIndex < snap.sheets.length) {
-        gridRef.current?.selectCell(snap.activeSheetIndex, 0, 0);
-      }
-    });
+    sessionRevisionRef.current += 1;
+    savedRevisionRef.current = sessionRevisionRef.current;
+    if (alreadyInEditor) {
+      gridRef.current?.loadData(snap.sheets, targetIdx);
+    }
     showToast(`Restored session "${snap.filename}"`);
   }, [recoverableSnapshot, showToast]);
 
   const handleDiscardRecovery = useCallback(() => {
     setRecoverableSnapshot(null);
+    sessionRevisionRef.current += 1;
+    savedRevisionRef.current = -1;
+    inFlightRevisionRef.current = -1;
     void clearSessionSnapshot();
     showToast("Discarded saved recovery session");
   }, [showToast]);
@@ -369,6 +423,8 @@ export function App() {
     async (file: File) => {
       try {
         const { sheets, assets, warnings } = await readSpreadsheetPackage(file);
+        const alreadyInEditor = stateRef.current.currentView === "editor";
+        activeSheetIndexRef.current = 0;
         setSpreadsheetData(sheets);
         setWorkbookAssets(assets);
         setClosedSheets([]);
@@ -377,9 +433,13 @@ export function App() {
         setRecoverableSnapshot(null);
         setCurrentView("editor");
         dirtyRef.current = false;
-        requestAnimationFrame(() => {
-          gridRef.current?.loadData(sheets);
-        });
+        sessionRevisionRef.current += 1;
+        const rev = sessionRevisionRef.current;
+        if (alreadyInEditor) {
+          gridRef.current?.loadData(sheets, 0);
+        }
+        // Persist parsed snapshot immediately so closing before any edit preserves 100% of workbook
+        void persistSnapshotImmediate(sheets, assets, file.name, 0, [], false, rev);
         if (warnings.length > 0) {
           showToast(warnings[0], { tone: "warning", durationMs: 8000 });
         } else {
@@ -390,7 +450,7 @@ export function App() {
         showToast(`Failed to parse file: ${msg}`, { tone: "warning" });
       }
     },
-    [showToast],
+    [persistSnapshotImmediate, showToast],
   );
 
   const handleFileUpload = useCallback(
@@ -580,22 +640,33 @@ export function App() {
 
   const resetToWorkbook = useCallback(
     (sheets: XSpreadsheetData, name: string, toastText: string) => {
+      const emptyAssets = createEmptyWorkbookAssets();
+      const alreadyInEditor = stateRef.current.currentView === "editor";
+      activeSheetIndexRef.current = 0;
       setSpreadsheetData(sheets);
-      setWorkbookAssets(createEmptyWorkbookAssets());
+      setWorkbookAssets(emptyAssets);
       setClosedSheets([]);
       setFilename(name);
       setHasActiveSession(true);
       setRecoverableSnapshot(null);
       setCurrentView("editor");
       dirtyRef.current = false;
-      requestAnimationFrame(() => gridRef.current?.loadData(sheets));
+      sessionRevisionRef.current += 1;
+      const rev = sessionRevisionRef.current;
+      if (alreadyInEditor) {
+        gridRef.current?.loadData(sheets, 0);
+      }
+      void persistSnapshotImmediate(sheets, emptyAssets, name, 0, [], false, rev);
       showToast(toastText);
     },
-    [showToast],
+    [persistSnapshotImmediate, showToast],
   );
 
   const handleNavigateHome = useCallback(() => {
-    if (gridRef.current) setSpreadsheetData(gridRef.current.getData());
+    if (gridRef.current) {
+      setSpreadsheetData(gridRef.current.getData());
+      activeSheetIndexRef.current = gridRef.current.getActiveSheetIndex();
+    }
     setCurrentView("home");
   }, []);
 
@@ -701,11 +772,23 @@ export function App() {
   );
 
   const handleAllSheetsDeleted = useCallback(() => {
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    activeSheetIndexRef.current = 0;
+    dirtyRef.current = false;
+    sessionRevisionRef.current += 1;
+    savedRevisionRef.current = -1;
+    inFlightRevisionRef.current = -1;
     setHasActiveSession(false);
+    setRecoverableSnapshot(null);
+    setClosedSheets([]);
     setSpreadsheetData([createEmptySheet("Sheet1")]);
     setWorkbookAssets(createEmptyWorkbookAssets());
     setFilename("Untitled_Spreadsheet.xlsx");
     setCurrentView("home");
+    void clearSessionSnapshot();
     showToast("All sheets deleted. Returned to home screen.");
   }, [showToast]);
 
@@ -782,6 +865,19 @@ export function App() {
     setIsFindReplaceOpen(true);
   }, []);
 
+  const handleFlashFill = useCallback(() => {
+    const res = gridRef.current?.flashFill();
+    if (!res) return;
+    if (res.edits.length > 0) {
+      scheduleAutosave();
+      showToast(
+        `Flash Fill filled ${res.edits.length} ${res.edits.length === 1 ? "cell" : "cells"}`,
+      );
+    } else if (res.reason) {
+      showToast(res.reason, { tone: "warning", durationMs: 6000 });
+    }
+  }, [scheduleAutosave, showToast]);
+
   const handleOpenFormulaGuide = useCallback(() => {
     setIsFormulaGuideOpen(true);
   }, []);
@@ -857,6 +953,7 @@ export function App() {
     handleOpenFileClick,
     handlePrint,
     handleRestoreClosedSheet,
+    handleFlashFill,
   });
   useEffect(() => {
     shortcutHandlersRef.current = {
@@ -864,16 +961,18 @@ export function App() {
       handleOpenFileClick,
       handlePrint,
       handleRestoreClosedSheet,
+      handleFlashFill,
     };
   });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
+      const activeEl = document.activeElement;
       if (
         e.key === "Escape" &&
-        document.activeElement instanceof HTMLTextAreaElement &&
-        document.activeElement.closest(".ws-overlay-viewport")
+        activeEl instanceof HTMLTextAreaElement &&
+        activeEl.closest(".ws-overlay-viewport")
       ) {
         return;
       }
@@ -881,7 +980,18 @@ export function App() {
       const key = e.key.toLowerCase();
       const inEditor = stateRef.current.currentView === "editor";
 
-      if (isCmdOrCtrl && e.shiftKey && key === "t" && inEditor) {
+      if (isCmdOrCtrl && !e.shiftKey && key === "e" && inEditor) {
+        const isEditable =
+          activeEl instanceof HTMLElement &&
+          (activeEl.tagName === "INPUT" ||
+            activeEl.tagName === "TEXTAREA" ||
+            activeEl.tagName === "SELECT" ||
+            activeEl.isContentEditable);
+        if (!isEditable) {
+          e.preventDefault();
+          shortcutHandlersRef.current.handleFlashFill();
+        }
+      } else if (isCmdOrCtrl && e.shiftKey && key === "t" && inEditor) {
         e.preventDefault();
         shortcutHandlersRef.current.handleRestoreClosedSheet();
       } else if (isCmdOrCtrl && !e.shiftKey && key === "s" && inEditor) {
@@ -958,6 +1068,7 @@ export function App() {
             onRequestClearSheet={handleRequestClearSheet}
             onRequestDeleteSheet={handleRequestDeleteSheet}
             onOpenFindReplace={handleOpenFindReplace}
+            onFlashFill={handleFlashFill}
             onOpenFormulaGuide={handleOpenFormulaGuide}
             onOpenPrivacyModal={handleOpenPrivacyModal}
             onOpenShortcutsModal={handleOpenShortcutsModal}
@@ -989,11 +1100,15 @@ export function App() {
             <SpreadsheetGrid
               ref={gridRef}
               initialData={spreadsheetData}
+              initialActiveSheetIndex={activeSheetIndexRef.current}
               assets={workbookAssets}
               onAssetsChange={setWorkbookAssets}
               onDataChange={handleDataChange}
               onSheetDirty={scheduleAutosave}
               onSheetDeleted={handleSheetDeleted}
+              onActiveSheetChange={(idx) => {
+                activeSheetIndexRef.current = idx;
+              }}
               onActiveCellChange={handleActiveCellChange}
               onSelectionStatsChange={setSelectionStats}
               onPrintRequest={handlePrint}

@@ -93,8 +93,8 @@ export const PrivacyDialog: React.FC<PrivacyDialogProps> = ({ isOpen, onClose })
               <div>
                 <p className="font-medium text-ink">App-Shell Precaching Only</p>
                 <p className="text-muted mt-0.5 leading-relaxed">
-                  The Service Worker caches only static application code, styles, and icons—never
-                  spreadsheet files or embedded user media.
+                  The Service Worker caches only static application code, styles, fonts, and
+                  icons—never spreadsheet files or embedded user media.
                 </p>
               </div>
             </div>
