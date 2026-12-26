@@ -34,6 +34,29 @@
   --accent-border: light-dark(#0062cc, var(--accent));
   --accent-ring: #0058b8;
   --accent-ink: #ffffff;
+  --accent-tint: light-dark(rgba(0, 110, 232, 0.1), rgba(96, 165, 250, 0.16));
+
+  /* Formula Reference Palette (all >= 4.5:1 against --paper and own --ws-ref-bg-*) */
+  --ws-ref-0: light-dark(#0058b8, #60a5fa);
+  --ws-ref-1: light-dark(#047857, #34d399);
+  --ws-ref-2: light-dark(#6d28d9, #a78bfa);
+  --ws-ref-3: light-dark(#a14607, #fbbf24);
+  --ws-ref-4: light-dark(#be123c, #fb7185);
+  --ws-ref-5: light-dark(#0e7490, #22d3ee);
+  --ws-ref-bg-0: light-dark(rgba(0, 88, 184, 0.1), rgba(96, 165, 250, 0.16));
+  --ws-ref-bg-1: light-dark(rgba(4, 120, 87, 0.1), rgba(52, 211, 153, 0.16));
+  --ws-ref-bg-2: light-dark(rgba(109, 40, 217, 0.1), rgba(167, 139, 250, 0.16));
+  --ws-ref-bg-3: light-dark(rgba(161, 70, 7, 0.1), rgba(251, 191, 36, 0.16));
+  --ws-ref-bg-4: light-dark(rgba(190, 18, 60, 0.1), rgba(251, 113, 133, 0.16));
+  --ws-ref-bg-5: light-dark(rgba(14, 116, 144, 0.1), rgba(34, 211, 238, 0.16));
+
+  /* Formula Syntax Highlight Tokens (all >= 5.3:1 on #ffffff and #161616) */
+  --ws-syn-fn: light-dark(#6d28d9, #c084fc);
+  --ws-syn-str: light-dark(#047857, #34d399);
+  --ws-syn-num: light-dark(#0e7490, #38bdf8);
+  --ws-syn-op: light-dark(#52525b, #a1a1aa);
+  --ws-syn-err: light-dark(#bf000f, #ff6568);
+  --ws-syn-paren-match-bg: light-dark(rgba(0, 110, 232, 0.14), rgba(96, 165, 250, 0.24));
 
   /* Semantic Status */
   --info: light-dark(#00a5ef, #00bcfe);

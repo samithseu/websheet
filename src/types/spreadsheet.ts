@@ -189,6 +189,51 @@ export interface XSpreadsheetDataProxy {
   changeData?: (cb: () => void) => void;
   deleteCell?: (what?: "all" | "text" | "format" | "merge") => void;
   styles?: XSpreadsheetStyle[];
+  freeze?: [number, number];
+  freezeTotalWidth?: () => number;
+  freezeTotalHeight?: () => number;
+  exceptRowSet?: Set<number>;
+  getRect?: (range: { sri: number; sci: number; eri: number; eci: number }) => {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    l?: number;
+    t?: number;
+  };
+  getSelectedRect?: () => {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    l?: number;
+    t?: number;
+  };
+  getCellRectByXY?: (
+    x: number,
+    y: number,
+  ) => {
+    ri: number;
+    ci: number;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  };
+  merges?: {
+    getFirstIncludes?: (
+      ri: number,
+      ci: number,
+    ) => { sri: number; sci: number; eri: number; eci: number } | null;
+    union?: (range: { sri: number; sci: number; eri: number; eci: number }) => {
+      sri: number;
+      sci: number;
+      eri: number;
+      eci: number;
+    };
+  };
+  __wsRowTop?: Float64Array | null;
+  __wsColLeft?: Float64Array | null;
   autofill?: (
     range: { sri: number; sci: number; eri: number; eci: number },
     what?: "all" | "text" | "format",
@@ -197,6 +242,7 @@ export interface XSpreadsheetDataProxy {
     clear: () => void;
     height?: number;
     len?: number;
+    isHide?: (ri: number) => boolean;
     getCellOrNew?: (ri: number, ci: number) => XSpreadsheetCell;
     getHeight?: (ri: number) => number;
     sumHeight?: (min: number, max: number) => number;
@@ -205,6 +251,7 @@ export interface XSpreadsheetDataProxy {
   cols?: {
     indexWidth?: number;
     len?: number;
+    isHide?: (ci: number) => boolean;
     getWidth?: (ci: number) => number;
     sumWidth?: (min: number, max: number) => number;
     _?: Record<string | number, XSpreadsheetCol>;
@@ -218,6 +265,7 @@ export interface XSpreadsheetDataProxy {
   selector?: {
     ri: number;
     ci: number;
+    headerMode?: "row" | "col" | null;
     range: {
       sri: number;
       sci: number;
@@ -259,6 +307,75 @@ export interface XSpreadsheetBottombar {
   updateFunc?: (index: number, value: string) => void;
 }
 
+export interface FormulaCanvasHighlight {
+  sri: number;
+  sci: number;
+  eri: number;
+  eci: number;
+  colorIndex: number;
+  isActive?: boolean;
+  isFullRow?: boolean;
+  isFullCol?: boolean;
+}
+
+export type XSpreadsheetCellColorResolver = (
+  rawColor: string | null | undefined,
+  rawBg: string | null | undefined,
+  theme: CanvasThemePalette,
+) => { bg: string; color: string };
+
+export type XSpreadsheetBorderColorResolver = (
+  rawBorderColor: string | null | undefined,
+  effectiveBg: string,
+  theme: CanvasThemePalette,
+) => string;
+
+export type XSpreadsheetGridKeyHandler = (
+  sheet: XSpreadsheetSheetInternal,
+  event: KeyboardEvent,
+) => boolean;
+
+export type XSpreadsheetFormulaHighlightRenderer = (
+  draw: { ctx: CanvasRenderingContext2D; width?: () => number; height?: () => number },
+  data: XSpreadsheetDataProxy,
+  viewRange: { sri: number; sci: number; eri: number; eci: number },
+  fw: number,
+  fh: number,
+  tx: number,
+  ty: number,
+  x: number,
+  y: number,
+  freezeRow: number,
+  freezeCol: number,
+) => void;
+
+export interface XSpreadsheetEditorInternal {
+  inputText?: string;
+  el?: { el?: HTMLElement };
+  areaEl?: { el?: HTMLElement };
+  textEl?: {
+    el?: HTMLTextAreaElement;
+    val?: (text?: string) => string;
+  };
+  textlineEl?: {
+    el?: HTMLElement;
+    html?: (text?: string) => void;
+  };
+  suggest?: {
+    items?: unknown[];
+    filterItems?: unknown[];
+    hide?: () => void;
+  };
+  clear?: () => void;
+  setText?: (text: string) => void;
+  setCell?: (cell: XSpreadsheetCell | null | undefined, validator?: unknown) => void;
+  setOffset?: (
+    offset: { left: number; top: number; width: number; height: number },
+    suggestPosition?: "top" | "bottom",
+  ) => void;
+  change?: (state: string, text: string) => void;
+}
+
 export interface XSpreadsheetSheetInternal {
   data: XSpreadsheetDataProxy;
   undo: () => void;
@@ -271,15 +388,36 @@ export interface XSpreadsheetSheetInternal {
   selector?: {
     set?: (ri: number, ci: number, indexesUpdated?: boolean) => void;
     setIndexes?: (ri: number, ci: number) => void;
+    setEnd?: (ri: number, ci: number, moving?: boolean) => void;
+    moveIndexes?: [number, number];
+    indexes?: [number, number];
+    range?: {
+      sri: number;
+      sci: number;
+      eri: number;
+      eci: number;
+      set?: (sri: number, sci: number, eri: number, eci: number) => void;
+    };
   };
   verticalScrollbar?: {
     set: (distance: number, height: number) => void;
+    scroll?: () => number;
+    move?: (distance: { top?: number; left?: number }) => void;
   };
   horizontalScrollbar?: {
     set: (distance: number, width: number) => void;
+    scroll?: () => number;
+    move?: (distance: { top?: number; left?: number }) => void;
   };
-  toolbar?: unknown;
-  editor?: unknown;
+  contextMenu?: {
+    setMode?: (mode: string) => void;
+  };
+  getTableOffset?: () => { width: number; height: number };
+  trigger?: (event: string, ...args: unknown[]) => void;
+  toolbar?: {
+    reset?: () => void;
+  };
+  editor?: XSpreadsheetEditorInternal;
   focusing?: boolean;
   el?: { el?: HTMLElement };
 }
@@ -364,6 +502,15 @@ export interface WebSheetXSpreadsheetHooks {
   onCornerDoubleClick?: ((sheet: XSpreadsheetSheetInternal) => void) | null;
   setOnCornerDoubleClick?: (fn: ((sheet: XSpreadsheetSheetInternal) => void) | null) => void;
   autofillModifier?: boolean;
+  cellColorResolver?: XSpreadsheetCellColorResolver | null;
+  setCellColorResolver?: (fn: XSpreadsheetCellColorResolver | null) => void;
+  borderColorResolver?: XSpreadsheetBorderColorResolver | null;
+  setBorderColorResolver?: (fn: XSpreadsheetBorderColorResolver | null) => void;
+  onGridKeyDown?: XSpreadsheetGridKeyHandler | null;
+  setOnGridKeyDown?: (fn: XSpreadsheetGridKeyHandler | null) => void;
+  onRenderFormulaHighlights?: XSpreadsheetFormulaHighlightRenderer | null;
+  setOnRenderFormulaHighlights?: (fn: XSpreadsheetFormulaHighlightRenderer | null) => void;
+  suppressEditorFocus?: boolean;
 }
 
 function decodeA1CellRef(ref: string): { r: number; c: number } | null {
