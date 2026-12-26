@@ -540,4 +540,12 @@ describe("formulaEngine", () => {
       vi.useRealTimers();
     }
   });
+
+  it("evaluates full-row and full-column ranges including lowercase columns", () => {
+    const wb = makeWorkbook();
+    expect(evaluateWorkbookFormula("=SUM(1:2)", wb, 0)).toBe(100);
+    expect(evaluateWorkbookFormula("=SUM(a:b)", wb, 0)).toBe(195);
+    expect(evaluateWorkbookFormula("=VLOOKUP(30, A:B, 2, FALSE)", wb, 0)).toBe(40);
+    expect(evaluateWorkbookFormula("=INDEX(A:C, 10, 2)", wb, 0)).toBeNull();
+  });
 });

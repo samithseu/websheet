@@ -761,4 +761,57 @@ describe("columnAutofit & printRenderer", () => {
     expect(pages[0].html).toContain("text-align:left");
     expect(pages[0].html).toContain("justify-content:flex-start");
   });
+
+  it("enforces black-on-white defaults, explicit colors, valid dashed borders, and combined decorations on print pages", () => {
+    const sheets: XSpreadsheetData = [
+      {
+        name: "PrintColors",
+        styles: [
+          { color: "#c00000" },
+          { bgcolor: "#fff2cd" },
+          {
+            border: { top: ["dashed", "#123456"] },
+            underline: true,
+            strike: true,
+          },
+        ],
+        rows: {
+          0: {
+            cells: {
+              0: { text: "Unstyled Header" },
+              1: { text: "Red Text", style: 0 },
+              2: { text: "Cream Fill", style: 1 },
+              3: { text: "Dashed Both", style: 2 },
+            },
+          },
+        },
+      },
+    ];
+
+    const pages = generatePrintPages(
+      sheets,
+      0,
+      null,
+      {
+        paperSizeId: "letter",
+        orientation: "portrait",
+        marginId: "normal",
+        scope: "active-sheet",
+        scaleMode: "fit-width",
+        showGridlines: true,
+      },
+      createEmptyWorkbookAssets(),
+      new Map(),
+    );
+
+    const html = pages[0].html;
+    expect(html).toContain("color-scheme: light");
+    expect(html).not.toContain("#f8fafc");
+    expect(html).toContain("color: #000000");
+    expect(html).toContain("background-color: #ffffff");
+    expect(html).toContain("color: #c00000");
+    expect(html).toContain("background-color: #fff2cd");
+    expect(html).toContain("border-top: 1px dashed #123456");
+    expect(html).toContain("text-decoration: underline line-through");
+  });
 });
