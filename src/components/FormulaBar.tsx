@@ -115,6 +115,7 @@ export const FormulaBar = React.memo(
     const coordInputRef = useRef<HTMLInputElement>(null);
     const mirrorRef = useRef<HTMLDivElement>(null);
     const modeRef = useRef<"point" | "edit">("point");
+    const skipBlurCommitRef = useRef(false);
 
     const [textDraft, setTextDraft] = useState<{
       coord: string;
@@ -319,15 +320,13 @@ export const FormulaBar = React.memo(
         e.preventDefault();
         e.stopPropagation();
         const closed = isFormula ? autoCloseParentheses(inputText) : inputText;
+        skipBlurCommitRef.current = true;
         setTextDraft(null);
         setIsFocused(false);
         notifyEditState(false, "", 0, 0);
         onCancelFormulaEdit?.();
         onCommitCellText(closed);
-        const target = e.currentTarget;
-        requestAnimationFrame(() => {
-          if (document.activeElement === target) onFocusGrid?.();
-        });
+        onFocusGrid?.();
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -335,18 +334,24 @@ export const FormulaBar = React.memo(
           setIsTooltipDismissed(true);
           return;
         }
+        skipBlurCommitRef.current = true;
         setTextDraft(null);
         setIsFocused(false);
         notifyEditState(false, "", 0, 0);
         onCancelFormulaEdit?.();
-        const target = e.currentTarget;
-        requestAnimationFrame(() => {
-          if (document.activeElement === target) onFocusGrid?.();
-        });
+        onFocusGrid?.();
       }
     };
 
     const handleFormulaBlur = () => {
+      if (skipBlurCommitRef.current) {
+        skipBlurCommitRef.current = false;
+        setTextDraft(null);
+        setIsFocused(false);
+        notifyEditState(false, "", 0, 0);
+        onCancelFormulaEdit?.();
+        return;
+      }
       if (inputText !== activeCellText) {
         const textToCommit = inputText.startsWith("=")
           ? autoCloseParentheses(inputText)
@@ -363,20 +368,14 @@ export const FormulaBar = React.memo(
       if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
-        onJumpToCoord?.(coordDraft);
+        onJumpToCoord?.(e.currentTarget.value);
         setCoordDraftState(null);
-        const target = e.currentTarget;
-        requestAnimationFrame(() => {
-          if (document.activeElement === target) onFocusGrid?.();
-        });
+        onFocusGrid?.();
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         setCoordDraftState(null);
-        const target = e.currentTarget;
-        requestAnimationFrame(() => {
-          if (document.activeElement === target) onFocusGrid?.();
-        });
+        onFocusGrid?.();
       }
     };
 
@@ -451,6 +450,7 @@ export const FormulaBar = React.memo(
               type="text"
               value={inputText}
               onFocus={(e) => {
+                skipBlurCommitRef.current = false;
                 setIsFocused(true);
                 setIsTooltipDismissed(false);
                 modeRef.current = isCaretAwaitingFormulaOperand(

@@ -1051,4 +1051,115 @@ test.describe("WebSheet UI & Interaction Regressions", () => {
     await dl2Promise;
     await expect(page.locator('[role="status"].ui-dock')).toContainText(/standard rebuild/i);
   });
+
+  test("formula assist tooltip, autocomplete, and syntax highlight mirror work in Formula Bar", async ({
+    page,
+  }) => {
+    await openBlankSheet(page);
+    const formulaInput = page.locator("#ws-formula-input");
+    await formulaInput.click();
+    await formulaInput.pressSequentially("=AVE");
+
+    // Autocomplete listbox appears and Tab accepts AVERAGE(
+    await expect(page.locator('.ws-formula-assist [role="listbox"]')).toBeVisible();
+    await formulaInput.press("Tab");
+    await expect(formulaInput).toHaveValue("=AVERAGE(");
+    await expect(formulaInput).toBeFocused();
+
+    // Syntax mirror displays highlighted tokens
+    await expect(page.locator(".ws-formula-mirror .ws-syn-fn")).toHaveText("AVERAGE");
+
+    // Tooltip shows active parameter number1, advances to number2 after comma
+    const tooltip = page.locator('.ws-formula-assist [role="tooltip"]');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip.locator(".ws-arg-active")).toHaveText("number1");
+    await formulaInput.pressSequentially("10, ");
+    await expect(tooltip.locator(".ws-arg-active")).toContainText("number2");
+
+    // First Escape dismisses tooltip without losing focus or clearing formula
+    await formulaInput.press("Escape");
+    await expect(tooltip).toBeHidden();
+    await expect(formulaInput).toBeFocused();
+    await expect(formulaInput).toHaveValue("=AVERAGE(10, ");
+
+    // Second Escape reverts draft
+    await formulaInput.press("Escape");
+    await expect(formulaInput).toHaveValue("");
+  });
+
+  test("power navigation, Name Box range jump, row-header Shift+Click, and formula pointing", async ({
+    page,
+  }) => {
+    await openBlankSheet(page);
+    const coordInput = page.locator("#ws-cell-coord-input");
+    const formulaInput = page.locator("#ws-formula-input");
+
+    // Populate A1:A5 via Formula Bar
+    for (let r = 1; r <= 5; r++) {
+      await coordInput.fill(`A${r}`);
+      await coordInput.press("Enter");
+      await formulaInput.fill(String(r * 10));
+      await formulaInput.press("Enter");
+    }
+
+    // Jump to A1 and use Ctrl+Down to reach A5
+    await coordInput.fill("A1");
+    await coordInput.press("Enter");
+    await page.keyboard.press("ControlOrMeta+ArrowDown");
+    await expect(coordInput).toHaveValue("A5");
+
+    // Name Box supports ranges like A1:B3
+    await page.keyboard.press("ControlOrMeta+g");
+    await expect(coordInput).toBeFocused();
+    await coordInput.fill("A1:B3");
+    await coordInput.press("Enter");
+    await expect(coordInput).toHaveValue("A1:B3");
+
+    // Row header Shift+Click selects full rows 1:2 in formula pointing
+    await coordInput.fill("B1");
+    await coordInput.press("Enter");
+    await formulaInput.click();
+    await formulaInput.pressSequentially("=SUM(");
+    await expect(formulaInput).toBeFocused();
+
+    const overlayer = page.locator(".x-spreadsheet-overlayer").first();
+    const box = await overlayer.boundingBox();
+    expect(box).not.toBeNull();
+    // Click Row 1 header (x inside row header width 60, y inside row 1)
+    await page.mouse.click(box!.x + 30, box!.y + 38);
+    // Shift+Click Row 2 header
+    await page.keyboard.down("Shift");
+    await page.mouse.click(box!.x + 30, box!.y + 63);
+    await page.keyboard.up("Shift");
+    await expect(formulaInput).toBeFocused();
+    await expect(formulaInput).toHaveValue("=SUM(1:2");
+
+    // F4 toggles $1:$2
+    await formulaInput.press("F4");
+    await expect(formulaInput).toHaveValue("=SUM($1:$2");
+    await formulaInput.press("Enter");
+  });
+
+  test("print preview defaults to black-on-white paper even in dark mode", async ({ page }) => {
+    await openBlankSheet(page);
+    await applyThemeCase(page, { dataTheme: "dark", colorScheme: "dark" });
+
+    const formulaInput = page.locator("#ws-formula-input");
+    await formulaInput.fill("Header Text");
+    await formulaInput.press("Enter");
+
+    await page.keyboard.press("ControlOrMeta+p");
+    await expect(page.getByRole("heading", { name: /Print/i })).toBeVisible();
+
+    const colors = await page.evaluate(() => {
+      const td = document.querySelector(".print-page-content td") as HTMLElement | null;
+      if (!td) return null;
+      const cs = getComputedStyle(td);
+      return { color: cs.color, bg: cs.backgroundColor, scheme: cs.colorScheme };
+    });
+    expect(colors).not.toBeNull();
+    expect(colors!.color).toBe("rgb(0, 0, 0)");
+    expect(colors!.bg).toBe("rgb(255, 255, 255)");
+    expect(colors!.scheme).toBe("light");
+  });
 });

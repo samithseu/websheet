@@ -2104,7 +2104,17 @@ export const SpreadsheetGrid = memo(
             selectedRangeRef.current = { sri, sci, eri, eci };
             scrollCellIntoView(endRi, endCi);
             sheetInternal.table?.render?.();
-            emitActiveCell(anchorRi, anchorCi);
+            const activeCell = data.getCell(anchorRi, anchorCi);
+            const raw = activeCell?.text !== undefined ? String(activeCell.text) : "";
+            const text =
+              activeCell?.formula && !raw.startsWith("=") ? `=${activeCell.formula}` : raw;
+            activeCellPosRef.current = { r: anchorRi, c: anchorCi };
+            const rangeLabel = formatSelectionRef(
+              { sri, sci, eri, eci },
+              headerMode ?? data.selector!.headerMode ?? "cell",
+            );
+            onActiveCellChangeRef.current(rangeLabel, text, anchorRi, anchorCi);
+            sheetInternal.trigger?.("cells-selected", activeCell, { sri, sci, eri, eci });
           };
 
           const moveSingleTo = (ri: number, ci: number) => {
