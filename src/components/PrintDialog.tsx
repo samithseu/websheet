@@ -251,6 +251,9 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
                 <div
                   className="bg-white border border-edge relative origin-center"
                   style={{
+                    colorScheme: "light",
+                    color: "#000000",
+                    backgroundColor: "#ffffff",
                     width: `${currentPageData.widthPx * zoom}px`,
                     height: `${currentPageData.heightPx * zoom}px`,
                     padding: `${currentPageData.paddingPx * zoom}px`,

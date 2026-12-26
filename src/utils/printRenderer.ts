@@ -230,11 +230,19 @@ export function getEvaluatedCellText(
   return rawText;
 }
 
-function buildCellStyleString(
-  style: XSpreadsheetStyle | null,
-  showGridlines: boolean,
-  isHeaderRow: boolean,
-): string {
+function formatPrintBorder(spec: [string, string]): string {
+  const kind = (spec[0] || "thin").toLowerCase();
+  let widthAndStyle = "1px solid";
+  if (kind === "medium") widthAndStyle = "2px solid";
+  else if (kind === "thick") widthAndStyle = "3px solid";
+  else if (kind === "dashed") widthAndStyle = "1px dashed";
+  else if (kind === "dotted") widthAndStyle = "1px dotted";
+  else if (kind === "double") widthAndStyle = "3px double";
+  const color = escapeXml(spec[1] || "#000000");
+  return `${widthAndStyle} ${color}`;
+}
+
+function buildCellStyleString(style: XSpreadsheetStyle | null, showGridlines: boolean): string {
   const styles: string[] = [
     "box-sizing: border-box",
     "overflow: hidden",
@@ -243,6 +251,7 @@ function buildCellStyleString(
     "padding: 4px 6px",
     "font-size: 11px",
     "line-height: 1.25",
+    showGridlines ? "border: 1px solid #e2e8f0" : "border: 1px solid transparent",
   ];
 
   if (style?.border) {
@@ -252,27 +261,14 @@ function buildCellStyleString(
       left?: [string, string];
       right?: [string, string];
     };
-    if (b.top) styles.push(`border-top: ${b.top[0] || "1px"} solid ${b.top[1] || "#cbd5e1"}`);
-    if (b.bottom)
-      styles.push(`border-bottom: ${b.bottom[0] || "1px"} solid ${b.bottom[1] || "#cbd5e1"}`);
-    if (b.left) styles.push(`border-left: ${b.left[0] || "1px"} solid ${b.left[1] || "#cbd5e1"}`);
-    if (b.right)
-      styles.push(`border-right: ${b.right[0] || "1px"} solid ${b.right[1] || "#cbd5e1"}`);
-  } else if (showGridlines) {
-    styles.push("border: 1px solid #e2e8f0");
-  } else {
-    styles.push("border: 1px solid transparent");
+    if (b.top) styles.push(`border-top: ${formatPrintBorder(b.top)}`);
+    if (b.bottom) styles.push(`border-bottom: ${formatPrintBorder(b.bottom)}`);
+    if (b.left) styles.push(`border-left: ${formatPrintBorder(b.left)}`);
+    if (b.right) styles.push(`border-right: ${formatPrintBorder(b.right)}`);
   }
 
-  if (style?.bgcolor) {
-    styles.push(`background-color: ${style.bgcolor}`);
-  } else if (isHeaderRow) {
-    styles.push("background-color: #f8fafc");
-  }
-
-  if (style?.color) {
-    styles.push(`color: ${style.color}`);
-  }
+  styles.push(`background-color: ${style?.bgcolor ? escapeXml(style.bgcolor) : "#ffffff"}`);
+  styles.push(`color: ${style?.color ? escapeXml(style.color) : "#000000"}`);
 
   styles.push(`text-align: ${style?.align || "left"}`);
   styles.push(`vertical-align: ${style?.valign || "middle"}`);
@@ -285,8 +281,10 @@ function buildCellStyleString(
     if (f.italic) styles.push("font-style: italic");
   }
 
-  if (style?.underline) styles.push("text-decoration: underline");
-  if (style?.strike) styles.push("text-decoration: line-through");
+  const decorations: string[] = [];
+  if (style?.underline) decorations.push("underline");
+  if (style?.strike) decorations.push("line-through");
+  if (decorations.length > 0) styles.push(`text-decoration: ${decorations.join(" ")}`);
 
   return styles.join("; ");
 }
@@ -539,12 +537,11 @@ export function generatePrintPages(
             ? sheet.rows?.[cont.originR]?.cells?.[cont.originC]
             : sheet.rows?.[r]?.cells?.[c];
           const styleIndex = cell && cell.style !== undefined ? cell.style : -1;
-          const isHeaderRow = cont ? cont.originR === 0 : r === 0;
-          const styleCacheKey = `${styleIndex}:${isHeaderRow ? 1 : 0}`;
+          const styleCacheKey = String(styleIndex);
           let cellStyleStr = styleStrCache.get(styleCacheKey);
           if (cellStyleStr === undefined) {
             const style = styleIndex >= 0 ? styles[styleIndex] : null;
-            cellStyleStr = buildCellStyleString(style, config.showGridlines, isHeaderRow);
+            cellStyleStr = buildCellStyleString(style, config.showGridlines);
             styleStrCache.set(styleCacheKey, cellStyleStr);
           }
 
@@ -615,13 +612,13 @@ export function generatePrintPages(
 
       const tableWidth = totalContentWidthPx * scale;
       const pageHtml = `
-        <div class="print-page-content" style="width: 100%; height: 100%; display: flex; flex-direction: column;">
+        <div class="print-page-content" style="width: 100%; height: 100%; display: flex; flex-direction: column; color-scheme: light; background: #ffffff; color: #000000;">
           <div style="font-size: 10px; color: #64748b; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
             <span>${escapeXml(sheet.name)}</span>
             <span>Page ${chunkIdx + 1} of ${pageRowChunks.length}</span>
           </div>
           <div style="flex: 1; min-height: 0; overflow: hidden; position: relative;">
-            <table style="border-collapse: collapse; table-layout: fixed; width: ${tableWidth}px; background: white; font-family: system-ui, -apple-system, sans-serif;">
+            <table style="border-collapse: collapse; table-layout: fixed; width: ${tableWidth}px; color-scheme: light; background: #ffffff; color: #000000; font-family: system-ui, -apple-system, sans-serif;">
               <colgroup>${colgroupHtml}</colgroup>
               <tbody>${tableRowsHtml}</tbody>
             </table>
@@ -724,7 +721,7 @@ export async function triggerIframePrint(
   const pagesHtml = pages
     .map(
       (p) => `
-    <div class="print-page" style="width: ${widthMm}mm; height: ${heightMm}mm; padding: ${p.paddingPx}px; box-sizing: border-box; page-break-after: always; page-break-inside: avoid; overflow: hidden; background: white;">
+    <div class="print-page" style="width: ${widthMm}mm; height: ${heightMm}mm; padding: ${p.paddingPx}px; box-sizing: border-box; page-break-after: always; page-break-inside: avoid; overflow: hidden; color-scheme: light; background: #ffffff; color: #000000;">
       ${p.html}
     </div>
   `,
@@ -737,6 +734,7 @@ export async function triggerIframePrint(
     <html>
       <head>
         <meta charset="utf-8" />
+        <meta name="color-scheme" content="light" />
         ${baseHref ? `<base href="${baseHref}" />` : ""}
         <title>Print Document</title>
         <style>
@@ -753,14 +751,18 @@ export async function triggerIframePrint(
           html, body {
             margin: 0;
             padding: 0;
-            background: white;
+            color-scheme: light;
+            background: #ffffff;
+            color: #000000;
             font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           }
           .print-page {
             box-sizing: border-box;
             page-break-after: always;
             page-break-inside: avoid;
-            background: white;
+            color-scheme: light;
+            background: #ffffff;
+            color: #000000;
           }
           .print-page:last-child {
             page-break-after: auto;

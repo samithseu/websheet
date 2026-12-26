@@ -70,7 +70,16 @@ type AstNode =
   | { kind: "bool"; value: boolean }
   | { kind: "err"; code: FormulaErrorCode }
   | { kind: "cell"; sheet?: string; row: number; col: number }
-  | { kind: "range"; sheet?: string; sri: number; sci: number; eri: number; eci: number }
+  | {
+      kind: "range";
+      sheet?: string;
+      sri: number;
+      sci: number;
+      eri: number;
+      eci: number;
+      fullCol?: boolean;
+      fullRow?: boolean;
+    }
   | { kind: "unary"; op: "+" | "-" | "%"; expr: AstNode }
   | { kind: "binary"; op: string; left: AstNode; right: AstNode }
   | { kind: "call"; name: string; args: AstNode[] };
@@ -95,17 +104,79 @@ function unquoteSheetName(raw: string): string {
   return raw;
 }
 
+const MAX_EXCEL_ROW = 1_048_575;
+const MAX_EXCEL_COL = 16_383;
+
 function parseCellRefParts(ref: string): { row: number; col: number } | null {
   const cleaned = ref.replace(/\$/g, "").toUpperCase();
   const m = /^([A-Z]{1,3})(\d{1,7})$/.exec(cleaned);
   if (!m) return null;
   try {
     const decoded = XLSX.utils.decode_cell(cleaned);
-    if (decoded.r < 0 || decoded.c < 0) return null;
+    if (decoded.r < 0 || decoded.c < 0 || decoded.r > MAX_EXCEL_ROW || decoded.c > MAX_EXCEL_COL) {
+      return null;
+    }
     return { row: decoded.r, col: decoded.c };
   } catch {
     return null;
   }
+}
+
+function parseColRefPart(ref: string): number | null {
+  const cleaned = ref.replace(/\$/g, "");
+  if (!/^[A-Za-z]{1,3}$/.test(cleaned)) return null;
+  const col = XLSX.utils.decode_col(cleaned.toUpperCase());
+  return Number.isInteger(col) && col >= 0 && col <= MAX_EXCEL_COL ? col : null;
+}
+
+function parseRowRefPart(ref: string): number | null {
+  const cleaned = ref.replace(/\$/g, "");
+  if (!/^\d{1,7}$/.test(cleaned)) return null;
+  const rowNum = Number.parseInt(cleaned, 10);
+  if (!Number.isFinite(rowNum) || rowNum < 1 || rowNum > MAX_EXCEL_ROW + 1) return null;
+  return rowNum - 1;
+}
+
+function makeRangeNodeFromPair(aStr: string, bStr: string, sheet?: string): RangeAstNode | null {
+  const a = parseCellRefParts(aStr);
+  const b = parseCellRefParts(bStr);
+  if (a && b) {
+    return {
+      kind: "range",
+      ...(sheet !== undefined ? { sheet } : {}),
+      sri: Math.min(a.row, b.row),
+      sci: Math.min(a.col, b.col),
+      eri: Math.max(a.row, b.row),
+      eci: Math.max(a.col, b.col),
+    };
+  }
+  const colA = parseColRefPart(aStr);
+  const colB = parseColRefPart(bStr);
+  if (colA !== null && colB !== null) {
+    return {
+      kind: "range",
+      ...(sheet !== undefined ? { sheet } : {}),
+      sri: 0,
+      sci: Math.min(colA, colB),
+      eri: MAX_EXCEL_ROW,
+      eci: Math.max(colA, colB),
+      fullCol: true,
+    };
+  }
+  const rowA = parseRowRefPart(aStr);
+  const rowB = parseRowRefPart(bStr);
+  if (rowA !== null && rowB !== null) {
+    return {
+      kind: "range",
+      ...(sheet !== undefined ? { sheet } : {}),
+      sri: Math.min(rowA, rowB),
+      sci: 0,
+      eri: Math.max(rowA, rowB),
+      eci: MAX_EXCEL_COL,
+      fullRow: true,
+    };
+  }
+  return null;
 }
 
 function tokenize(input: string): Token[] {
@@ -339,6 +410,12 @@ class Parser {
     const tok = this.next();
 
     if (tok.type === "number") {
+      if (this.peek().type === "colon") {
+        this.next();
+        const endTok = this.next();
+        const range = makeRangeNodeFromPair(tok.value, endTok.value);
+        return range ?? { kind: "err", code: "#REF!" };
+      }
       return { kind: "num", value: Number(tok.value) };
     }
     if (tok.type === "string") {
@@ -365,37 +442,20 @@ class Parser {
       const rest = tok.value.slice(bang + 1);
       if (rest.includes(":")) {
         const [aStr, bStr] = rest.split(":");
-        const a = parseCellRefParts(aStr);
-        const b = parseCellRefParts(bStr);
-        if (!a || !b) return { kind: "err", code: "#REF!" };
-        return {
-          kind: "range",
-          sheet: sheetName,
-          sri: Math.min(a.row, b.row),
-          sci: Math.min(a.col, b.col),
-          eri: Math.max(a.row, b.row),
-          eci: Math.max(a.col, b.col),
-        };
+        const range = makeRangeNodeFromPair(aStr, bStr, sheetName);
+        return range ?? { kind: "err", code: "#REF!" };
       }
-      const startRef = parseCellRefParts(rest);
-      if (!startRef) return { kind: "err", code: "#REF!" };
       if (this.peek().type === "colon") {
         this.next();
         const endTok = this.next();
         const endRefStr = endTok.value.includes("!")
           ? (endTok.value.split("!").pop() ?? "")
           : endTok.value;
-        const endRef = parseCellRefParts(endRefStr);
-        if (!endRef) return { kind: "err", code: "#REF!" };
-        return {
-          kind: "range",
-          sheet: sheetName,
-          sri: Math.min(startRef.row, endRef.row),
-          sci: Math.min(startRef.col, endRef.col),
-          eri: Math.max(startRef.row, endRef.row),
-          eci: Math.max(startRef.col, endRef.col),
-        };
+        const range = makeRangeNodeFromPair(rest, endRefStr, sheetName);
+        return range ?? { kind: "err", code: "#REF!" };
       }
+      const startRef = parseCellRefParts(rest);
+      if (!startRef) return { kind: "err", code: "#REF!" };
       return { kind: "cell", sheet: sheetName, row: startRef.row, col: startRef.col };
     }
 
@@ -431,21 +491,15 @@ class Parser {
         return { kind: "call", name: upper, args };
       }
 
+      if (this.peek().type === "colon") {
+        this.next();
+        const endTok = this.next();
+        const range = makeRangeNodeFromPair(tok.value, endTok.value);
+        return range ?? { kind: "err", code: "#REF!" };
+      }
+
       const cellRef = parseCellRefParts(tok.value);
       if (cellRef) {
-        if (this.peek().type === "colon") {
-          this.next();
-          const endTok = this.next();
-          const endRef = parseCellRefParts(endTok.value);
-          if (!endRef) return { kind: "err", code: "#REF!" };
-          return {
-            kind: "range",
-            sri: Math.min(cellRef.row, endRef.row),
-            sci: Math.min(cellRef.col, endRef.col),
-            eri: Math.max(cellRef.row, endRef.row),
-            eci: Math.max(cellRef.col, endRef.col),
-          };
-        }
         return { kind: "cell", row: cellRef.row, col: cellRef.col };
       }
 
@@ -655,6 +709,54 @@ interface EvalContext {
   evalCache: Map<string, FormulaScalar>;
   visiting: Set<string>;
   volatileHit: boolean;
+  sheetBoundsCache?: Map<number, { maxRow: number; maxCol: number }>;
+}
+
+function getSheetPopulatedBounds(
+  ctx: EvalContext,
+  sIdx: number,
+): { maxRow: number; maxCol: number } {
+  if (!ctx.sheetBoundsCache) {
+    ctx.sheetBoundsCache = new Map();
+  }
+  const cached = ctx.sheetBoundsCache.get(sIdx);
+  if (cached) return cached;
+  const rowMap = ctx.sources[sIdx]?.getRowMap?.();
+  let maxRow = 0;
+  let maxCol = 0;
+  if (rowMap) {
+    for (const rKey of Object.keys(rowMap)) {
+      const r = Number(rKey);
+      if (!Number.isInteger(r) || r < 0) continue;
+      const cells = rowMap[rKey]?.cells;
+      if (!cells || typeof cells !== "object") continue;
+      let hasAny = false;
+      for (const cKey of Object.keys(cells)) {
+        const c = Number(cKey);
+        if (!Number.isInteger(c) || c < 0 || cells[cKey] === undefined) continue;
+        hasAny = true;
+        if (c > maxCol) maxCol = c;
+      }
+      if (hasAny && r > maxRow) maxRow = r;
+    }
+  }
+  const bounds = { maxRow, maxCol };
+  ctx.sheetBoundsCache.set(sIdx, bounds);
+  return bounds;
+}
+
+function resolveEffectiveRangeBounds(
+  ctx: EvalContext,
+  sIdx: number,
+  node: RangeAstNode,
+): { sri: number; sci: number; eri: number; eci: number } {
+  if (!node.fullCol && !node.fullRow) {
+    return { sri: node.sri, sci: node.sci, eri: node.eri, eci: node.eci };
+  }
+  const bounds = getSheetPopulatedBounds(ctx, sIdx);
+  const eri = node.fullCol ? Math.min(node.eri, Math.max(node.sri, bounds.maxRow)) : node.eri;
+  const eci = node.fullRow ? Math.min(node.eci, Math.max(node.sci, bounds.maxCol)) : node.eci;
+  return { sri: node.sri, sci: node.sci, eri, eci };
 }
 
 interface RankIndex {
@@ -983,10 +1085,11 @@ function evalRangeMatrix(ctx: EvalContext, node: AstNode): FormulaScalar[][] | F
   if (node.kind === "range") {
     const sIdx = resolveSheetIndex(ctx, node.sheet);
     if (sIdx < 0) return errVal("#REF!");
+    const b = resolveEffectiveRangeBounds(ctx, sIdx, node);
     const rows: FormulaScalar[][] = [];
-    for (let r = node.sri; r <= node.eri; r++) {
+    for (let r = b.sri; r <= b.eri; r++) {
       const row: FormulaScalar[] = [];
-      for (let c = node.sci; c <= node.eci; c++) {
+      for (let c = b.sci; c <= b.eci; c++) {
         row.push(evalCellByCoord(ctx, sIdx, r, c));
       }
       rows.push(row);
@@ -1007,8 +1110,9 @@ function collectFlatValues(ctx: EvalContext, args: AstNode[]): FormulaScalar[] {
         out.push(errVal("#REF!"));
         continue;
       }
-      for (let r = arg.sri; r <= arg.eri; r++) {
-        for (let c = arg.sci; c <= arg.eci; c++) {
+      const b = resolveEffectiveRangeBounds(ctx, sIdx, arg);
+      for (let r = b.sri; r <= b.eri; r++) {
+        for (let c = b.sci; c <= b.eci; c++) {
           out.push(evalCellByCoord(ctx, sIdx, r, c));
         }
       }
@@ -1528,24 +1632,17 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
         if (arg.kind === "range") {
           const sIdx = resolveSheetIndex(ctx, arg.sheet);
           if (sIdx < 0) continue;
+          const b = resolveEffectiveRangeBounds(ctx, sIdx, arg);
           let nonBlank = 0;
-          const usedSparse = forEachPopulatedInRange(
-            ctx,
-            sIdx,
-            arg.sri,
-            arg.sci,
-            arg.eri,
-            arg.eci,
-            (v) => {
-              if (v !== null && v !== "") nonBlank++;
-            },
-          );
+          const usedSparse = forEachPopulatedInRange(ctx, sIdx, b.sri, b.sci, b.eri, b.eci, (v) => {
+            if (v !== null && v !== "") nonBlank++;
+          });
           if (usedSparse) {
-            const totalCells = (arg.eri - arg.sri + 1) * (arg.eci - arg.sci + 1);
+            const totalCells = (b.eri - b.sri + 1) * (b.eci - b.sci + 1);
             blanks += totalCells - nonBlank;
           } else {
-            for (let r = arg.sri; r <= arg.eri; r++) {
-              for (let c = arg.sci; c <= arg.eci; c++) {
+            for (let r = b.sri; r <= b.eri; r++) {
+              for (let c = b.sci; c <= b.eci; c++) {
                 const v = evalCellByCoord(ctx, sIdx, r, c);
                 if (v === null || v === "") blanks++;
               }
@@ -1568,30 +1665,22 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
       if (rangeNode.kind === "range") {
         const sIdx = resolveSheetIndex(ctx, rangeNode.sheet);
         if (sIdx < 0) return 0;
+        const b = resolveEffectiveRangeBounds(ctx, sIdx, rangeNode);
         let count = 0;
         let visited = 0;
-        const usedSparse = forEachPopulatedInRange(
-          ctx,
-          sIdx,
-          rangeNode.sri,
-          rangeNode.sci,
-          rangeNode.eri,
-          rangeNode.eci,
-          (v) => {
-            visited++;
-            if (!isFormulaError(v) && pred(v)) count++;
-          },
-        );
+        const usedSparse = forEachPopulatedInRange(ctx, sIdx, b.sri, b.sci, b.eri, b.eci, (v) => {
+          visited++;
+          if (!isFormulaError(v) && pred(v)) count++;
+        });
         if (usedSparse) {
           if (matchesBlank) {
-            const totalCells =
-              (rangeNode.eri - rangeNode.sri + 1) * (rangeNode.eci - rangeNode.sci + 1);
+            const totalCells = (b.eri - b.sri + 1) * (b.eci - b.sci + 1);
             count += totalCells - visited;
           }
           return count;
         }
-        for (let r = rangeNode.sri; r <= rangeNode.eri; r++) {
-          for (let c = rangeNode.sci; c <= rangeNode.eci; c++) {
+        for (let r = b.sri; r <= b.eri; r++) {
+          for (let c = b.sci; c <= b.eci; c++) {
             const v = evalCellByCoord(ctx, sIdx, r, c);
             if (!isFormulaError(v) && pred(v)) count++;
           }
@@ -1837,13 +1926,14 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
       if (tableNode.kind === "range") {
         const sIdx = resolveSheetIndex(ctx, tableNode.sheet);
         if (sIdx < 0) return errVal("#REF!");
-        const width = tableNode.eci - tableNode.sci + 1;
+        const b = resolveEffectiveRangeBounds(ctx, sIdx, tableNode);
+        const width = b.eci - b.sci + 1;
         if (ci < 0 || ci >= width) return errVal("#REF!");
-        const lookupCol = tableNode.sci;
-        const retCol = tableNode.sci + ci;
+        const lookupCol = b.sci;
+        const retCol = b.sci + ci;
         const rowMap = ctx.sources[sIdx].getRowMap?.();
         if (rowMap) {
-          const rows = getPopulatedRowNumbers(rowMap, tableNode.sri, tableNode.eri);
+          const rows = getPopulatedRowNumbers(rowMap, b.sri, b.eri);
           let best = -1;
           const needleMatchesNull = compareScalars(null, needle) === 0;
           const needleLeNull = !exact && compareScalars(null, needle) <= 0;
@@ -1857,7 +1947,7 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
             if (!exact && cmp <= 0) best = r;
           }
           if (needleMatchesNull) {
-            for (let r = tableNode.sri; r <= tableNode.eri; r++) {
+            for (let r = b.sri; r <= b.eri; r++) {
               if (rowMap[r]?.cells?.[lookupCol] === undefined) {
                 return evalCellByCoord(ctx, sIdx, r, retCol) ?? null;
               }
@@ -1865,7 +1955,7 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
           }
           if (!exact) {
             if (needleLeNull) {
-              for (let r = tableNode.eri; r > best && r >= tableNode.sri; r--) {
+              for (let r = b.eri; r > best && r >= b.sri; r--) {
                 if (rowMap[r]?.cells?.[lookupCol] === undefined) {
                   best = r;
                   break;
@@ -1877,7 +1967,7 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
           return errVal("#N/A");
         }
         let best = -1;
-        for (let r = tableNode.sri; r <= tableNode.eri; r++) {
+        for (let r = b.sri; r <= b.eri; r++) {
           const v = evalCellByCoord(ctx, sIdx, r, lookupCol);
           const cmp = compareScalars(v, needle);
           if (cmp === 0) return evalCellByCoord(ctx, sIdx, r, retCol) ?? null;
@@ -1915,16 +2005,17 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
       if (tableNode.kind === "range") {
         const sIdx = resolveSheetIndex(ctx, tableNode.sheet);
         if (sIdx < 0) return errVal("#REF!");
-        const height = tableNode.eri - tableNode.sri + 1;
+        const b = resolveEffectiveRangeBounds(ctx, sIdx, tableNode);
+        const height = b.eri - b.sri + 1;
         if (ri < 0 || ri >= height) return errVal("#REF!");
-        const lookupRow = tableNode.sri;
-        const retRow = tableNode.sri + ri;
+        const lookupRow = b.sri;
+        const retRow = b.sri + ri;
         const rowMap = ctx.sources[sIdx].getRowMap?.();
         if (rowMap) {
           const topCells = rowMap[lookupRow]?.cells;
           let best = -1;
           if (topCells) {
-            const cols = getPopulatedColNumbers(topCells, tableNode.sci, tableNode.eci);
+            const cols = getPopulatedColNumbers(topCells, b.sci, b.eci);
             for (const c of cols) {
               const v = evalCellByCoord(ctx, sIdx, lookupRow, c);
               const cmp = compareScalars(v, needle);
@@ -1935,7 +2026,7 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
             }
           }
           if (compareScalars(null, needle) === 0) {
-            for (let c = tableNode.sci; c <= tableNode.eci; c++) {
+            for (let c = b.sci; c <= b.eci; c++) {
               if (topCells?.[c] === undefined) {
                 return evalCellByCoord(ctx, sIdx, retRow, c) ?? null;
               }
@@ -1943,7 +2034,7 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
           }
           if (!exact) {
             if (compareScalars(null, needle) <= 0) {
-              for (let c = tableNode.eci; c > best && c >= tableNode.sci; c--) {
+              for (let c = b.eci; c > best && c >= b.sci; c--) {
                 if (topCells?.[c] === undefined) {
                   best = c;
                   break;
@@ -1955,7 +2046,7 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
           return errVal("#N/A");
         }
         let best = -1;
-        for (let c = tableNode.sci; c <= tableNode.eci; c++) {
+        for (let c = b.sci; c <= b.eci; c++) {
           const v = evalCellByCoord(ctx, sIdx, lookupRow, c);
           const cmp = compareScalars(v, needle);
           if (cmp === 0) return evalCellByCoord(ctx, sIdx, retRow, c) ?? null;
@@ -1991,39 +2082,40 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
       if (lookupNode.kind === "range") {
         const lIdx = resolveSheetIndex(ctx, lookupNode.sheet);
         if (lIdx >= 0) {
-          const width = lookupNode.eci - lookupNode.sci + 1;
+          const lb = resolveEffectiveRangeBounds(ctx, lIdx, lookupNode);
+          const width = lb.eci - lb.sci + 1;
           const rowMap = ctx.sources[lIdx].getRowMap?.();
           let matchedIdx = -1;
           if (rowMap) {
-            const rows = getPopulatedRowNumbers(rowMap, lookupNode.sri, lookupNode.eri);
+            const rows = getPopulatedRowNumbers(rowMap, lb.sri, lb.eri);
             for (const r of rows) {
               const cells = rowMap[r]?.cells;
               if (!cells) continue;
-              const cols = getPopulatedColNumbers(cells, lookupNode.sci, lookupNode.eci);
+              const cols = getPopulatedColNumbers(cells, lb.sci, lb.eci);
               for (const c of cols) {
                 if (compareScalars(evalCellByCoord(ctx, lIdx, r, c), needle) === 0) {
-                  matchedIdx = (r - lookupNode.sri) * width + (c - lookupNode.sci);
+                  matchedIdx = (r - lb.sri) * width + (c - lb.sci);
                   break;
                 }
               }
               if (matchedIdx >= 0) break;
             }
             if (matchedIdx < 0 && compareScalars(null, needle) === 0) {
-              for (let r = lookupNode.sri; r <= lookupNode.eri && matchedIdx < 0; r++) {
+              for (let r = lb.sri; r <= lb.eri && matchedIdx < 0; r++) {
                 const cells = rowMap[r]?.cells;
-                for (let c = lookupNode.sci; c <= lookupNode.eci; c++) {
+                for (let c = lb.sci; c <= lb.eci; c++) {
                   if (cells?.[c] === undefined) {
-                    matchedIdx = (r - lookupNode.sri) * width + (c - lookupNode.sci);
+                    matchedIdx = (r - lb.sri) * width + (c - lb.sci);
                     break;
                   }
                 }
               }
             }
           } else {
-            for (let r = lookupNode.sri; r <= lookupNode.eri && matchedIdx < 0; r++) {
-              for (let c = lookupNode.sci; c <= lookupNode.eci; c++) {
+            for (let r = lb.sri; r <= lb.eri && matchedIdx < 0; r++) {
+              for (let c = lb.sci; c <= lb.eci; c++) {
                 if (compareScalars(evalCellByCoord(ctx, lIdx, r, c), needle) === 0) {
-                  matchedIdx = (r - lookupNode.sri) * width + (c - lookupNode.sci);
+                  matchedIdx = (r - lb.sri) * width + (c - lb.sci);
                   break;
                 }
               }
@@ -2086,38 +2178,39 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
       if (rangeNode.kind === "range") {
         const sIdx = resolveSheetIndex(ctx, rangeNode.sheet);
         if (sIdx < 0) return errVal("#N/A");
-        const width = rangeNode.eci - rangeNode.sci + 1;
+        const b = resolveEffectiveRangeBounds(ctx, sIdx, rangeNode);
+        const width = b.eci - b.sci + 1;
         const rowMap = ctx.sources[sIdx].getRowMap?.();
         if (matchType === 0) {
           const pred = compileCriteriaPredicate(needle);
           if (rowMap) {
-            const rows = getPopulatedRowNumbers(rowMap, rangeNode.sri, rangeNode.eri);
+            const rows = getPopulatedRowNumbers(rowMap, b.sri, b.eri);
             for (const r of rows) {
               const cells = rowMap[r]?.cells;
               if (!cells) continue;
-              const cols = getPopulatedColNumbers(cells, rangeNode.sci, rangeNode.eci);
+              const cols = getPopulatedColNumbers(cells, b.sci, b.eci);
               for (const c of cols) {
                 if (pred(evalCellByCoord(ctx, sIdx, r, c))) {
-                  return (r - rangeNode.sri) * width + (c - rangeNode.sci) + 1;
+                  return (r - b.sri) * width + (c - b.sci) + 1;
                 }
               }
             }
             if (pred(null)) {
-              for (let r = rangeNode.sri; r <= rangeNode.eri; r++) {
+              for (let r = b.sri; r <= b.eri; r++) {
                 const cells = rowMap[r]?.cells;
-                for (let c = rangeNode.sci; c <= rangeNode.eci; c++) {
+                for (let c = b.sci; c <= b.eci; c++) {
                   if (cells?.[c] === undefined) {
-                    return (r - rangeNode.sri) * width + (c - rangeNode.sci) + 1;
+                    return (r - b.sri) * width + (c - b.sci) + 1;
                   }
                 }
               }
             }
             return errVal("#N/A");
           }
-          for (let r = rangeNode.sri; r <= rangeNode.eri; r++) {
-            for (let c = rangeNode.sci; c <= rangeNode.eci; c++) {
+          for (let r = b.sri; r <= b.eri; r++) {
+            for (let c = b.sci; c <= b.eci; c++) {
               if (pred(evalCellByCoord(ctx, sIdx, r, c))) {
-                return (r - rangeNode.sri) * width + (c - rangeNode.sci) + 1;
+                return (r - b.sri) * width + (c - b.sci) + 1;
               }
             }
           }
@@ -2125,24 +2218,24 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
         }
         let best = -1;
         if (rowMap) {
-          const rows = getPopulatedRowNumbers(rowMap, rangeNode.sri, rangeNode.eri);
+          const rows = getPopulatedRowNumbers(rowMap, b.sri, b.eri);
           for (const r of rows) {
             const cells = rowMap[r]?.cells;
             if (!cells) continue;
-            const cols = getPopulatedColNumbers(cells, rangeNode.sci, rangeNode.eci);
+            const cols = getPopulatedColNumbers(cells, b.sci, b.eci);
             for (const c of cols) {
               const cmp = compareScalars(evalCellByCoord(ctx, sIdx, r, c), needle);
-              const idx = (r - rangeNode.sri) * width + (c - rangeNode.sci);
+              const idx = (r - b.sri) * width + (c - b.sci);
               if (matchType > 0 && cmp <= 0) best = idx;
               if (matchType < 0 && cmp >= 0) best = idx;
             }
           }
           const nullCmp = compareScalars(null, needle);
           if ((matchType > 0 && nullCmp <= 0) || (matchType < 0 && nullCmp >= 0)) {
-            for (let r = rangeNode.eri; r >= rangeNode.sri; r--) {
+            for (let r = b.eri; r >= b.sri; r--) {
               const cells = rowMap[r]?.cells;
-              for (let c = rangeNode.eci; c >= rangeNode.sci; c--) {
-                const idx = (r - rangeNode.sri) * width + (c - rangeNode.sci);
+              for (let c = b.eci; c >= b.sci; c--) {
+                const idx = (r - b.sri) * width + (c - b.sci);
                 if (idx <= best) return best >= 0 ? best + 1 : errVal("#N/A");
                 if (cells?.[c] === undefined) {
                   best = idx;
@@ -2152,10 +2245,10 @@ function evalFunction(name: string, args: AstNode[], ctx: EvalContext): FormulaS
             }
           }
         } else {
-          for (let r = rangeNode.sri; r <= rangeNode.eri; r++) {
-            for (let c = rangeNode.sci; c <= rangeNode.eci; c++) {
+          for (let r = b.sri; r <= b.eri; r++) {
+            for (let c = b.sci; c <= b.eci; c++) {
               const cmp = compareScalars(evalCellByCoord(ctx, sIdx, r, c), needle);
-              const idx = (r - rangeNode.sri) * width + (c - rangeNode.sci);
+              const idx = (r - b.sri) * width + (c - b.sci);
               if (matchType > 0 && cmp <= 0) best = idx;
               if (matchType < 0 && cmp >= 0) best = idx;
             }
