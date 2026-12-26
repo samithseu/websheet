@@ -186,6 +186,7 @@ export interface XSpreadsheetDataProxy {
   setCellText: (r: number, c: number, text: string, state?: string) => void;
   getCell: (r: number, c: number) => XSpreadsheetCell | undefined;
   getCellTextOrDefault?: (r: number, c: number) => string;
+  getSelectedValidator?: () => unknown;
   changeData?: (cb: () => void) => void;
   deleteCell?: (what?: "all" | "text" | "format" | "merge") => void;
   styles?: XSpreadsheetStyle[];
@@ -244,6 +245,7 @@ export interface XSpreadsheetDataProxy {
     len?: number;
     isHide?: (ri: number) => boolean;
     getCellOrNew?: (ri: number, ci: number) => XSpreadsheetCell;
+    setCellText?: (ri: number, ci: number, text: string) => void;
     getHeight?: (ri: number) => number;
     sumHeight?: (min: number, max: number) => number;
     _?: Record<string | number, XSpreadsheetRow>;

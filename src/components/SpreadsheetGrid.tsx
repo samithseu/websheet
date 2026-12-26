@@ -13,19 +13,52 @@ import {
   normalizeSpreadsheetData,
   isFormulaSupportedByGrid,
   autoCloseParentheses,
-  isFormulaAwaitingOperand,
 } from "../utils/spreadsheetConverter";
-import type { SelectionStats } from "./FormulaBar";
+import type { FormulaBarEditState, FormulaNavKeyEvent, SelectionStats } from "./FormulaBar";
+import { FormulaAssistPopover } from "./FormulaAssistPopover";
 import {
   getSpreadsheetFactory,
   getXSpreadsheetHooks,
   type CanvasThemePalette,
   type ClosedSheetSnapshot,
+  type FormulaCanvasHighlight,
   type XSpreadsheetCell,
   type XSpreadsheetData,
   type XSpreadsheetDataProxy,
+  type XSpreadsheetEditorInternal,
   type XSpreadsheetInstance,
+  type XSpreadsheetSheetInternal,
 } from "../types/spreadsheet";
+import {
+  getFormulaRefPalette,
+  resolveAdaptiveBorderColor,
+  resolveAdaptiveCanvasColors,
+} from "../utils/theme";
+import type { FormulaCatalogEntry } from "../utils/formulaCatalog";
+import {
+  cycleReferenceAbsoluteMode,
+  findRefTokenAtCaret,
+  getActiveFormulaCall,
+  getFormulaAutocompleteContext,
+  isCaretAwaitingFormulaOperand,
+  replaceFormulaRangeAtCaret,
+  tokenizeFormulaForHighlight,
+  type ActiveFormulaCall,
+  type FormulaAutocompleteContext,
+  type FormulaHighlightToken,
+} from "../utils/formulaEditorHelper";
+import {
+  computeCurrentDataRegion,
+  computeJumpTarget,
+  computeLastUsedCell,
+  computeNextCellInSelection,
+  computePageJump,
+  formatSelectionRef,
+  parseNameBoxInput,
+  type GridSheetLike,
+  type NavDirection,
+  type PageDirection,
+} from "../utils/gridNavigation";
 import {
   createEmptyWorkbookAssets,
   type FloatingImageObject,
@@ -74,7 +107,9 @@ export interface SpreadsheetGridRef {
   autofitColumn: (colIndex: number) => void;
   autofitAllColumns: () => void;
   getSelectedRange: () => CellRange | null;
-  syncFormulaText: (text: string) => void;
+  setFormulaBarEditingState: (state: FormulaBarEditState | null) => void;
+  handleFormulaBarNavKey: (e: FormulaNavKeyEvent) => { text: string; caretPos: number } | null;
+  cancelActiveFormulaEdit: () => void;
   insertImageInCell: (asset: MediaAsset, fit?: "contain" | "cover") => void;
   removeImageInCell: () => void;
   addFloatingImage: (asset: MediaAsset) => FloatingImageObject;
@@ -97,6 +132,7 @@ interface SpreadsheetGridProps {
   onActiveSheetChange?: (sheetIndex: number, sheetName: string) => void;
   onActiveCellChange: (coord: string, text: string, rowIndex: number, colIndex: number) => void;
   onSelectionStatsChange: (stats: SelectionStats | null) => void;
+  onFormulaBarPatch?: (text: string, caretPos: number) => void;
   onPrintRequest?: () => void;
   onAllSheetsDeleted?: () => void;
   onAnnounce?: (message: string) => void;
@@ -138,6 +174,7 @@ export const SpreadsheetGrid = memo(
         onActiveSheetChange,
         onActiveCellChange,
         onSelectionStatsChange,
+        onFormulaBarPatch,
         onPrintRequest,
         onAllSheetsDeleted,
         onAnnounce,
@@ -167,6 +204,19 @@ export const SpreadsheetGrid = memo(
       );
       const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
       const [overlayLayoutVersion, setOverlayLayoutVersion] = useState(0);
+      const [cellAssistState, setCellAssistState] = useState<{
+        anchorRect: { left: number; top: number; bottom: number; width: number } | null;
+        autocomplete: FormulaAutocompleteContext | null;
+        activeCall: ActiveFormulaCall | null;
+        activeSuggestionIndex: number;
+        isTooltipDismissed: boolean;
+      }>({
+        anchorRect: null,
+        autocomplete: null,
+        activeCall: null,
+        activeSuggestionIndex: 0,
+        isTooltipDismissed: false,
+      });
 
       // Keep latest assets ref synced without re-rendering canvas on overlay geometry edits
       useEffect(() => {
@@ -196,6 +246,7 @@ export const SpreadsheetGrid = memo(
       const onActiveSheetChangeRef = useRef(onActiveSheetChange);
       const onActiveCellChangeRef = useRef(onActiveCellChange);
       const onSelectionStatsChangeRef = useRef(onSelectionStatsChange);
+      const onFormulaBarPatchRef = useRef(onFormulaBarPatch);
       const onPrintRequestRef = useRef(onPrintRequest);
       const onAllSheetsDeletedRef = useRef(onAllSheetsDeleted);
       const onAssetsChangeRef = useRef(onAssetsChange);
@@ -206,16 +257,32 @@ export const SpreadsheetGrid = memo(
       const handleSelectAllRef = useRef<() => void>(() => {});
       const autofitColumnRef = useRef<(colIndex: number) => void>(() => {});
       const autofitAllColumnsRef = useRef<() => void>(() => {});
-      const syncFormulaTextRef = useRef<(text: string) => void>(() => {});
       const jumpToCellCoordRef = useRef<(coord: string) => boolean>(() => false);
+      const setFormulaBarEditStateRef = useRef<(state: FormulaBarEditState | null) => void>(
+        () => {},
+      );
+      const handleFormulaBarNavKeyRef = useRef<
+        (e: FormulaNavKeyEvent) => { text: string; caretPos: number } | null
+      >(() => null);
+      const cancelActiveFormulaEditRef = useRef<() => void>(() => {});
+      const selectCellSuggestionRef = useRef<(entry: FormulaCatalogEntry) => void>(() => {});
+      const activeFormulaHighlightsRef = useRef<FormulaCanvasHighlight[]>([]);
+      const formulaBarEditRef = useRef<FormulaBarEditState | null>(null);
+      const cellAssistSuggestionIdxRef = useRef(0);
+      const cellTooltipDismissedRef = useRef(false);
 
       interface FormulaRefSession {
         isActive: boolean;
+        source: "bar" | "cell";
+        mode: "point" | "edit";
         targetR: number;
         targetC: number;
         baseText: string;
+        tokenStart: number;
+        tokenEnd: number;
         hasActiveToken: boolean;
         refRange: CellRange | null;
+        refHeaderKind: "cell" | "row" | "col";
         dragAnchor: { ri: number; ci: number } | null;
         isDraggingRange: boolean;
         originalText: string;
@@ -223,11 +290,16 @@ export const SpreadsheetGrid = memo(
 
       const formulaRefSessionRef = useRef<FormulaRefSession>({
         isActive: false,
+        source: "cell",
+        mode: "point",
         targetR: 0,
         targetC: 0,
         baseText: "",
+        tokenStart: 0,
+        tokenEnd: 0,
         hasActiveToken: false,
         refRange: null,
+        refHeaderKind: "cell",
         dragAnchor: null,
         isDraggingRange: false,
         originalText: "",
@@ -241,6 +313,7 @@ export const SpreadsheetGrid = memo(
         onActiveSheetChangeRef.current = onActiveSheetChange;
         onActiveCellChangeRef.current = onActiveCellChange;
         onSelectionStatsChangeRef.current = onSelectionStatsChange;
+        onFormulaBarPatchRef.current = onFormulaBarPatch;
         onPrintRequestRef.current = onPrintRequest;
         onAllSheetsDeletedRef.current = onAllSheetsDeleted;
         onAssetsChangeRef.current = onAssetsChange;
@@ -519,7 +592,10 @@ export const SpreadsheetGrid = memo(
         autofitColumn: (colIndex: number) => autofitColumnRef.current(colIndex),
         autofitAllColumns: () => autofitAllColumnsRef.current(),
         getSelectedRange: () => selectedRangeRef.current,
-        syncFormulaText: (text: string) => syncFormulaTextRef.current(text),
+        setFormulaBarEditingState: (state: FormulaBarEditState | null) =>
+          setFormulaBarEditStateRef.current(state),
+        handleFormulaBarNavKey: (e: FormulaNavKeyEvent) => handleFormulaBarNavKeyRef.current(e),
+        cancelActiveFormulaEdit: () => cancelActiveFormulaEditRef.current(),
         insertImageInCell: (asset: MediaAsset, fit: "contain" | "cover" = "contain") => {
           const s = spreadsheetInstanceRef.current;
           if (!s?.sheet?.data) return;
@@ -790,6 +866,8 @@ export const SpreadsheetGrid = memo(
           scheduleReRender,
         );
         hooks?.setCellImageRenderer(imageDrawer);
+        hooks?.setCellColorResolver?.(resolveAdaptiveCanvasColors);
+        hooks?.setBorderColorResolver?.(resolveAdaptiveBorderColor);
 
         // Register self-hosted font catalog & lazy loader + redraw on font load
         hooks?.setFonts?.(
@@ -1049,50 +1127,184 @@ export const SpreadsheetGrid = memo(
           setOverlayPortalEl(overlayerCEl);
         }
 
-        const refHighlightEl = document.createElement("div");
-        refHighlightEl.className = "x-spreadsheet-formula-ref-highlight";
-        Object.assign(refHighlightEl.style, {
-          position: "absolute",
-          border: "2px dashed var(--accent)",
-          backgroundColor: "var(--accent-tint)",
-          borderRadius: "3px",
-          pointerEvents: "none",
-          zIndex: "11",
-          display: "none",
-          boxSizing: "border-box",
-        });
-        overlayerCEl?.appendChild(refHighlightEl);
+        const tokenToClass = (tok: FormulaHighlightToken): string => {
+          switch (tok.kind) {
+            case "eq":
+              return "ws-syn-eq";
+            case "fn":
+              return "ws-syn-fn";
+            case "ref":
+              return `ws-ref-${tok.refColorIndex ?? 0}`;
+            case "string":
+              return "ws-syn-str";
+            case "number":
+              return "ws-syn-num";
+            case "bool":
+              return "ws-syn-bool";
+            case "op":
+              return "ws-syn-op";
+            case "comma":
+              return "ws-syn-comma";
+            case "error":
+              return "ws-syn-err";
+            case "paren":
+              if (tok.parenMatch === "matched") return "ws-syn-paren-matched";
+              if (tok.parenMatch === "unmatched") return "ws-syn-paren-unmatched";
+              return "ws-syn-op";
+            default:
+              return "";
+          }
+        };
 
-        const updateRefHighlight = (range: CellRange | null) => {
-          if (!range) {
-            refHighlightEl.style.display = "none";
+        // Canvas-drawn multi-reference formula highlights clipped cleanly per unfrozen/frozen pane
+        const updateFormulaHighlightsFromText = (text: string, caretPos?: number) => {
+          if (!text.startsWith("=")) {
+            activeFormulaHighlightsRef.current = [];
             return;
           }
-          const currentSheet = s.sheet as unknown as {
-            data?: {
-              getRect?: (r: CellRange) => {
-                left: number;
-                top: number;
-                width: number;
-                height: number;
-              };
+          const { references } = tokenizeFormulaForHighlight(text, caretPos);
+          const activeSheetName = (s.sheet?.data?.name || "Sheet1").toUpperCase();
+          const session = formulaRefSessionRef.current;
+          const next: FormulaCanvasHighlight[] = [];
+          for (const ref of references) {
+            if (ref.sheetName && ref.sheetName.toUpperCase() !== activeSheetName) continue;
+            next.push({
+              sri: ref.range.sri,
+              sci: ref.range.sci,
+              eri: ref.range.eri,
+              eci: ref.range.eci,
+              colorIndex: ref.colorIndex,
+              isActive:
+                session.hasActiveToken &&
+                ref.start === session.tokenStart &&
+                ref.end === session.tokenEnd,
+              isFullRow: ref.range.isFullRow,
+              isFullCol: ref.range.isFullCol,
+            });
+          }
+          activeFormulaHighlightsRef.current = next;
+        };
+
+        const clearFormulaHighlights = () => {
+          activeFormulaHighlightsRef.current = [];
+        };
+
+        hooks?.setOnRenderFormulaHighlights?.(
+          (draw, data, viewRange, fw, fh, tx, ty, sx, sy, freezeRow, freezeCol) => {
+            const list = activeFormulaHighlightsRef.current;
+            if (list.length === 0) return;
+            const rowTop = data.__wsRowTop;
+            const colLeft = data.__wsColLeft;
+            if (!rowTop || !colLeft) return;
+
+            const dpr = window.devicePixelRatio || 1;
+            const ctx = draw.ctx;
+            const maxRow = Math.max(0, (data.rows?.len ?? 100) - 1);
+            const maxCol = Math.max(0, (data.cols?.len ?? 26) - 1);
+            const vw = data.viewWidth?.() ?? 0;
+            const vh = data.viewHeight?.() ?? 0;
+            const themeMode = hooks?.canvasTheme?.mode ?? "light";
+            const palette = getFormulaRefPalette(themeMode);
+
+            const sumRowsY = (idx: number): number => {
+              const clamped = Math.max(0, Math.min(idx, maxRow + 1));
+              if (clamped < rowTop.length) return rowTop[clamped];
+              const lastIdx = rowTop.length - 1;
+              return rowTop[lastIdx] + (clamped - lastIdx) * (data.rows?.height ?? 25);
             };
-          };
-          const rect = currentSheet?.data?.getRect?.(range);
-          if (!rect || rect.width <= 0 || rect.height <= 0) {
-            refHighlightEl.style.display = "none";
-            return;
-          }
-          refHighlightEl.style.left = `${rect.left - 0.8}px`;
-          refHighlightEl.style.top = `${rect.top - 0.8}px`;
-          refHighlightEl.style.width = `${rect.width + 0.8}px`;
-          refHighlightEl.style.height = `${rect.height + 0.8}px`;
-          refHighlightEl.style.display = "block";
-        };
+            const sumColsX = (idx: number): number => {
+              const clamped = Math.max(0, Math.min(idx, maxCol + 1));
+              if (clamped < colLeft.length) return colLeft[clamped];
+              const lastIdx = colLeft.length - 1;
+              return colLeft[lastIdx] + (clamped - lastIdx) * 100;
+            };
 
-        const hideRefHighlight = () => {
-          refHighlightEl.style.display = "none";
-        };
+            const panes: Array<{
+              clipX: number;
+              clipY: number;
+              clipW: number;
+              clipH: number;
+              offsetX: number;
+              offsetY: number;
+            }> = [
+              {
+                clipX: fw + tx,
+                clipY: fh + ty,
+                clipW: Math.max(0, vw - fw - tx),
+                clipH: Math.max(0, vh - fh - ty),
+                offsetX: -sx,
+                offsetY: -sy,
+              },
+            ];
+            if (freezeRow > 0) {
+              panes.push({
+                clipX: fw + tx,
+                clipY: fh,
+                clipW: Math.max(0, vw - fw - tx),
+                clipH: Math.max(0, ty),
+                offsetX: -sx,
+                offsetY: 0,
+              });
+            }
+            if (freezeCol > 0) {
+              panes.push({
+                clipX: fw,
+                clipY: fh + ty,
+                clipW: Math.max(0, tx),
+                clipH: Math.max(0, vh - fh - ty),
+                offsetX: 0,
+                offsetY: -sy,
+              });
+            }
+            if (freezeRow > 0 && freezeCol > 0) {
+              panes.push({
+                clipX: fw,
+                clipY: fh,
+                clipW: Math.max(0, tx),
+                clipH: Math.max(0, ty),
+                offsetX: 0,
+                offsetY: 0,
+              });
+            }
+
+            // Avoid unused param warning
+            void viewRange;
+
+            for (const pane of panes) {
+              if (pane.clipW <= 0 || pane.clipH <= 0) continue;
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(pane.clipX * dpr, pane.clipY * dpr, pane.clipW * dpr, pane.clipH * dpr);
+              ctx.clip();
+
+              for (const hl of list) {
+                const sri = Math.max(0, Math.min(hl.sri, maxRow));
+                const eri = Math.max(sri, Math.min(hl.eri, maxRow));
+                const sci = Math.max(0, Math.min(hl.sci, maxCol));
+                const eci = Math.max(sci, Math.min(hl.eci, maxCol));
+
+                const rx = fw + pane.offsetX + sumColsX(sci);
+                const ry = fh + pane.offsetY + sumRowsY(sri);
+                const rw = Math.max(2, sumColsX(eci + 1) - sumColsX(sci));
+                const rh = Math.max(2, sumRowsY(eri + 1) - sumRowsY(sri));
+
+                const pair = palette[hl.colorIndex % palette.length];
+                ctx.fillStyle = pair.fill;
+                ctx.fillRect(rx * dpr, ry * dpr, rw * dpr, rh * dpr);
+                ctx.strokeStyle = pair.stroke;
+                ctx.lineWidth = (hl.isActive ? 2 : 1.5) * dpr;
+                ctx.setLineDash(hl.isActive ? [5 * dpr, 3 * dpr] : []);
+                ctx.strokeRect(
+                  rx * dpr + 0.5,
+                  ry * dpr + 0.5,
+                  Math.max(1, rw * dpr - 1),
+                  Math.max(1, rh * dpr - 1),
+                );
+              }
+              ctx.restore();
+            }
+          },
+        );
 
         // Reset per-frame formula cache on every table.render() & bump overlay scrollVersion if scrolled
         let lastScrollX = -1;
@@ -1100,7 +1312,7 @@ export const SpreadsheetGrid = memo(
         const sheetInstance = s.sheet as unknown as {
           table?: { render: () => void };
           print?: { preview?: () => void };
-          editor?: {
+          editor?: XSpreadsheetEditorInternal & {
             setCell?: (cell: unknown, validator: unknown) => void;
             clear?: () => void;
             setOffset?: (offset: unknown, pos: string) => void;
@@ -1112,6 +1324,10 @@ export const SpreadsheetGrid = memo(
           selector?: {
             set: (ri: number, ci: number, indexesUpdated?: boolean) => void;
             indexes?: [number, number];
+            moveIndexes?: [number, number];
+            range?: CellRange & {
+              set?: (sri: number, sci: number, eri: number, eci: number) => void;
+            };
           };
           data?: XSpreadsheetDataProxy & {
             getRect?: (r: CellRange) => {
@@ -1184,9 +1400,6 @@ export const SpreadsheetGrid = memo(
           sheetInstance.table.render = function () {
             try {
               origTableRender();
-              if (formulaRefSessionRef.current.refRange) {
-                updateRefHighlight(formulaRefSessionRef.current.refRange);
-              }
               const sx = s.sheet?.data?.scroll?.x ?? 0;
               const sy = s.sheet?.data?.scroll?.y ?? 0;
               if (sx !== lastScrollX || sy !== lastScrollY) {
@@ -1299,8 +1512,353 @@ export const SpreadsheetGrid = memo(
             }
           });
 
-        // Wrap editor.setCell & clear for theme-aware opaque editor background & formula session tracking
+        // Wrap editor.setCell & clear for formula session tracking + syntax mirror + assist popover
         const editor = sheetInstance.editor;
+        const editorAreaEl = container.querySelector(
+          ".x-spreadsheet-editor-area",
+        ) as HTMLElement | null;
+        const syntaxMirrorEl = document.createElement("div");
+        syntaxMirrorEl.className = "ws-editor-syntax-mirror";
+        syntaxMirrorEl.setAttribute("aria-hidden", "true");
+        syntaxMirrorEl.style.display = "none";
+        if (editorAreaEl) {
+          editorAreaEl.insertBefore(syntaxMirrorEl, editorAreaEl.firstChild);
+        }
+
+        const hideCellAssist = () => {
+          setCellAssistState((prev) =>
+            prev.anchorRect === null
+              ? prev
+              : { ...prev, anchorRect: null, autocomplete: null, activeCall: null },
+          );
+        };
+
+        const renderEditorSyntaxMirror = (text: string, caretPos: number) => {
+          const isFormula = text.startsWith("=");
+          if (!editorAreaEl) return;
+          if (!isFormula) {
+            editorAreaEl.classList.remove("ws-editor--formula");
+            syntaxMirrorEl.style.display = "none";
+            syntaxMirrorEl.replaceChildren();
+            return;
+          }
+          editorAreaEl.classList.add("ws-editor--formula");
+          syntaxMirrorEl.style.display = "block";
+          if (editor?.textEl?.el) {
+            editor.textEl.el.style.fontFamily = "";
+            syntaxMirrorEl.scrollTop = editor.textEl.el.scrollTop;
+            syntaxMirrorEl.scrollLeft = editor.textEl.el.scrollLeft;
+          }
+          const { tokens } = tokenizeFormulaForHighlight(text, caretPos);
+          const frag = document.createDocumentFragment();
+          for (const tok of tokens) {
+            const span = document.createElement("span");
+            const cls = tokenToClass(tok);
+            if (cls) span.className = cls;
+            span.textContent = tok.text;
+            frag.appendChild(span);
+          }
+          syntaxMirrorEl.replaceChildren(frag);
+        };
+
+        const syncCellAssist = (text: string, caretPos: number) => {
+          const ta = editor?.textEl?.el;
+          if (!ta || !text.startsWith("=")) {
+            hideCellAssist();
+            return;
+          }
+          const r = ta.getBoundingClientRect();
+          const autocomplete = getFormulaAutocompleteContext(text, caretPos);
+          const activeCall = getActiveFormulaCall(text, caretPos);
+          setCellAssistState({
+            anchorRect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width },
+            autocomplete,
+            activeCall,
+            activeSuggestionIndex: cellAssistSuggestionIdxRef.current,
+            isTooltipDismissed: cellTooltipDismissedRef.current,
+          });
+        };
+
+        selectCellSuggestionRef.current = (entry: FormulaCatalogEntry) => {
+          if (!editor?.textEl?.el) return;
+          const ta = editor.textEl.el;
+          const text = editor.inputText ?? ta.value;
+          const caret = ta.selectionStart ?? text.length;
+          const ctx = getFormulaAutocompleteContext(text, caret);
+          if (!ctx) return;
+          const insertion = entry.params.length === 0 ? `${entry.name}()` : `${entry.name}(`;
+          const nextText = text.slice(0, ctx.replaceStart) + insertion + text.slice(ctx.replaceEnd);
+          const nextCaret = ctx.replaceStart + insertion.length;
+          cellAssistSuggestionIdxRef.current = 0;
+          cellTooltipDismissedRef.current = false;
+          formulaRefSessionRef.current.mode = "point";
+          editor.inputText = nextText;
+          ta.value = nextText;
+          ta.setSelectionRange(nextCaret, nextCaret);
+          editor.textlineEl?.html?.(nextText);
+          renderEditorSyntaxMirror(nextText, nextCaret);
+          updateFormulaHighlightsFromText(nextText, nextCaret);
+          syncCellAssist(nextText, nextCaret);
+          sheetInstance.table?.render?.();
+          ta.focus();
+        };
+
+        const scrollCellIntoView = (ri: number, ci: number) => {
+          const data = sheetInstance.data;
+          if (!data || !data.getRect || !sheetInstance.getTableOffset) return;
+          const vs = sheetInstance.verticalScrollbar;
+          const hs = sheetInstance.horizontalScrollbar;
+          const tOff = sheetInstance.getTableOffset();
+          const fw = data.cols?.indexWidth ?? 60;
+          const fh = data.rows?.height ?? 26;
+          const tx = data.freezeTotalWidth?.() ?? 0;
+          const ty = data.freezeTotalHeight?.() ?? 0;
+          const [freezeR, freezeC] = data.freeze ?? [0, 0];
+          const maxR = Math.max(0, (data.rows?.len ?? 100) - 1);
+          const maxC = Math.max(0, (data.cols?.len ?? 26) - 1);
+          const r = Math.max(0, Math.min(ri, maxR));
+          const c = Math.max(0, Math.min(ci, maxC));
+
+          if (r >= freezeR && vs?.scroll && vs?.move) {
+            const cellTop = data.rows?.sumHeight?.(0, r) ?? r * 25;
+            const cellH = data.rows?.getHeight?.(r) ?? 25;
+            const cellBottom = cellTop + cellH;
+            const curScrollY = vs.scroll().top;
+            const viewH = Math.max(25, tOff.height - fh - ty);
+            if (cellTop < curScrollY) {
+              vs.move({ top: Math.max(0, cellTop) });
+            } else if (cellBottom > curScrollY + viewH) {
+              vs.move({ top: Math.max(0, cellBottom - viewH) });
+            }
+          }
+          if (c >= freezeC && hs?.scroll && hs?.move) {
+            const cellLeft = data.cols?.sumWidth?.(0, c) ?? c * 100;
+            const cellW = data.cols?.getWidth?.(c) ?? 100;
+            const cellRight = cellLeft + cellW;
+            const curScrollX = hs.scroll().left;
+            const viewW = Math.max(40, tOff.width - fw - tx);
+            if (cellLeft < curScrollX) {
+              hs.move({ left: Math.max(0, cellLeft) });
+            } else if (cellRight > curScrollX + viewW) {
+              hs.move({ left: Math.max(0, cellRight - viewW) });
+            }
+          }
+        };
+
+        const openEditorAtActiveCell = (data: XSpreadsheetDataProxy, initialText?: string) => {
+          if (!editor || !data.selector || !data.getRect || !sheetInstance.getTableOffset) return;
+          const { ri, ci } = data.selector;
+          const merge = data.merges?.getFirstIncludes?.(ri, ci);
+          const targetR = merge ? merge.sri : ri;
+          const targetC = merge ? merge.sci : ci;
+          if (merge && (data.selector.ri !== targetR || data.selector.ci !== targetC)) {
+            data.selector.setIndexes?.(targetR, targetC);
+            if (sheetInstance.selector) sheetInstance.selector.indexes = [targetR, targetC];
+          }
+          const rect = data.getRect(
+            merge ?? { sri: targetR, sci: targetC, eri: targetR, eci: targetC },
+          );
+          const tOff = sheetInstance.getTableOffset();
+          editor.setOffset?.(rect, rect.top > tOff.height / 2 ? "bottom" : "top");
+          const cell = data.getCell(targetR, targetC) || null;
+          const originalText = cell?.text !== undefined ? String(cell.text) : "";
+          editor.setCell?.(cell, data.getSelectedValidator?.());
+          if (initialText !== undefined) {
+            formulaRefSessionRef.current.originalText = originalText;
+            formulaRefSessionRef.current.targetR = targetR;
+            formulaRefSessionRef.current.targetC = targetC;
+            formulaRefSessionRef.current.isActive = initialText.startsWith("=");
+            formulaRefSessionRef.current.mode = "point";
+            formulaRefSessionRef.current.source = "cell";
+            editor.inputText = initialText;
+            if (editor.textEl?.el) {
+              editor.textEl.el.value = initialText;
+              editor.textEl.el.focus();
+              editor.textEl.el.setSelectionRange(initialText.length, initialText.length);
+            }
+            editor.textlineEl?.html?.(initialText);
+            renderEditorSyntaxMirror(initialText, initialText.length);
+            updateFormulaHighlightsFromText(initialText, initialText.length);
+            syncCellAssist(initialText, initialText.length);
+          }
+          sheetInstance.clearClipboard?.();
+        };
+
+        const applyRangeRefToSession = (
+          sri: number,
+          sci: number,
+          eri: number,
+          eci: number,
+          headerKind: "cell" | "row" | "col",
+        ): { text: string; caretPos: number } | null => {
+          const session = formulaRefSessionRef.current;
+          const refText = formatSelectionRef({ sri, sci, eri, eci }, headerKind);
+          const sourceText =
+            session.source === "bar"
+              ? (formulaBarEditRef.current?.text ?? session.baseText)
+              : (editor?.inputText ?? editor?.textEl?.el?.value ?? session.baseText);
+          const rStart = session.hasActiveToken
+            ? session.tokenStart
+            : session.source === "bar"
+              ? (formulaBarEditRef.current?.caretStart ?? sourceText.length)
+              : (editor?.textEl?.el?.selectionStart ?? sourceText.length);
+          const rEnd = session.hasActiveToken
+            ? session.tokenEnd
+            : session.source === "bar"
+              ? (formulaBarEditRef.current?.caretEnd ?? rStart)
+              : (editor?.textEl?.el?.selectionEnd ?? rStart);
+
+          const spliced = replaceFormulaRangeAtCaret(sourceText, rStart, rEnd, refText);
+          session.hasActiveToken = true;
+          session.tokenStart = spliced.tokenStart;
+          session.tokenEnd = spliced.tokenEnd;
+          session.refRange = { sri, sci, eri, eci };
+          session.refHeaderKind = headerKind;
+          session.baseText = spliced.text;
+
+          if (session.source === "bar") {
+            formulaBarEditRef.current = {
+              isFocused: true,
+              text: spliced.text,
+              caretStart: spliced.caretPos,
+              caretEnd: spliced.caretPos,
+            };
+            updateFormulaHighlightsFromText(spliced.text, spliced.caretPos);
+            sheetInstance.table?.render?.();
+            onFormulaBarPatchRef.current?.(spliced.text, spliced.caretPos);
+          } else if (editor?.textEl?.el) {
+            const ta = editor.textEl.el;
+            editor.inputText = spliced.text;
+            ta.value = spliced.text;
+            ta.setSelectionRange(spliced.caretPos, spliced.caretPos);
+            editor.textlineEl?.html?.(spliced.text);
+            renderEditorSyntaxMirror(spliced.text, spliced.caretPos);
+            updateFormulaHighlightsFromText(spliced.text, spliced.caretPos);
+            syncCellAssist(spliced.text, spliced.caretPos);
+            sheetInstance.table?.render?.();
+            const targetCoord = XLSX.utils.encode_cell({ r: session.targetR, c: session.targetC });
+            onActiveCellChangeRef.current(
+              targetCoord,
+              spliced.text,
+              session.targetR,
+              session.targetC,
+            );
+          }
+          return { text: spliced.text, caretPos: spliced.caretPos };
+        };
+
+        const computeFormulaNavStep = (
+          e: FormulaNavKeyEvent,
+        ): { text: string; caretPos: number } | null => {
+          const data = sheetInstance.data;
+          if (!data) return null;
+          const sheetLike = data as unknown as GridSheetLike;
+          const maxR = Math.max(0, (data.rows?.len ?? 100) - 1);
+          const maxC = Math.max(0, (data.cols?.len ?? 26) - 1);
+          const session = formulaRefSessionRef.current;
+          const isCmdOrCtrl = e.ctrlKey || e.metaKey;
+
+          // Seed anchor from existing refRange or target cell
+          let curRange = session.refRange;
+          let anchor = session.dragAnchor ?? { ri: session.targetR, ci: session.targetC };
+          let head = curRange
+            ? {
+                ri: curRange.sri === anchor.ri ? curRange.eri : curRange.sri,
+                ci: curRange.sci === anchor.ci ? curRange.eci : curRange.sci,
+              }
+            : { ri: session.targetR, ci: session.targetC };
+          let headerKind: "cell" | "row" | "col" = session.refHeaderKind;
+
+          if (e.key === " " && (isCmdOrCtrl || e.shiftKey)) {
+            if (!curRange) {
+              curRange = {
+                sri: session.targetR,
+                sci: session.targetC,
+                eri: session.targetR,
+                eci: session.targetC,
+              };
+            }
+            if (isCmdOrCtrl && !e.shiftKey) {
+              return applyRangeRefToSession(0, curRange.sci, maxR, curRange.eci, "col");
+            }
+            if (e.shiftKey && !isCmdOrCtrl) {
+              return applyRangeRefToSession(curRange.sri, 0, curRange.eri, maxC, "row");
+            }
+            return null;
+          }
+
+          let next = { ri: head.ri, ci: head.ci };
+          if (
+            e.key === "ArrowUp" ||
+            e.key === "ArrowDown" ||
+            e.key === "ArrowLeft" ||
+            e.key === "ArrowRight"
+          ) {
+            const dir: NavDirection =
+              e.key === "ArrowUp"
+                ? "up"
+                : e.key === "ArrowDown"
+                  ? "down"
+                  : e.key === "ArrowLeft"
+                    ? "left"
+                    : "right";
+            if (isCmdOrCtrl) {
+              next = computeJumpTarget(sheetLike, head.ri, head.ci, dir);
+            } else {
+              next = {
+                ri: Math.max(
+                  0,
+                  Math.min(maxR, head.ri + (dir === "down" ? 1 : dir === "up" ? -1 : 0)),
+                ),
+                ci: Math.max(
+                  0,
+                  Math.min(maxC, head.ci + (dir === "right" ? 1 : dir === "left" ? -1 : 0)),
+                ),
+              };
+            }
+          } else if (e.key === "Home") {
+            next = isCmdOrCtrl ? { ri: 0, ci: 0 } : { ri: head.ri, ci: 0 };
+          } else if (e.key === "End" && isCmdOrCtrl) {
+            next = computeLastUsedCell(sheetLike);
+          } else if (e.key === "PageUp" || e.key === "PageDown") {
+            const pDir: PageDirection = e.altKey
+              ? e.key === "PageUp"
+                ? "pageLeft"
+                : "pageRight"
+              : e.key === "PageUp"
+                ? "pageUp"
+                : "pageDown";
+            const tOff = sheetInstance.getTableOffset?.() ?? { width: 800, height: 500 };
+            next = computePageJump(
+              sheetLike,
+              head.ri,
+              head.ci,
+              e.altKey ? tOff.width - 60 : tOff.height - 26,
+              pDir,
+            );
+          } else {
+            return null;
+          }
+
+          if (!e.shiftKey) {
+            anchor = next;
+            headerKind = "cell";
+            session.dragAnchor = anchor;
+            scrollCellIntoView(next.ri, next.ci);
+            return applyRangeRefToSession(next.ri, next.ci, next.ri, next.ci, headerKind);
+          }
+          if (!session.hasActiveToken) {
+            anchor = { ri: session.targetR, ci: session.targetC };
+            session.dragAnchor = anchor;
+          }
+          scrollCellIntoView(next.ri, next.ci);
+          const sri = headerKind === "col" ? 0 : Math.min(anchor.ri, next.ri);
+          const eri = headerKind === "col" ? maxR : Math.max(anchor.ri, next.ri);
+          const sci = headerKind === "row" ? 0 : Math.min(anchor.ci, next.ci);
+          const eci = headerKind === "row" ? maxC : Math.max(anchor.ci, next.ci);
+          return applyRangeRefToSession(sri, sci, eri, eci, headerKind);
+        };
+
         if (editor && typeof editor.setCell === "function") {
           const origSetCell = editor.setCell.bind(editor);
           editor.setCell = function (cell: unknown, validator: unknown) {
@@ -1317,18 +1875,28 @@ export const SpreadsheetGrid = memo(
                   ? `=${cellFormula}`
                   : editor.inputText || currentCellText;
 
+              cellTooltipDismissedRef.current = false;
+              cellAssistSuggestionIdxRef.current = 0;
               formulaRefSessionRef.current = {
                 isActive: currentFullText.startsWith("="),
+                source: "cell",
+                mode: "point",
                 targetR: ri,
                 targetC: ci,
                 baseText: currentFullText,
+                tokenStart: currentFullText.length,
+                tokenEnd: currentFullText.length,
                 hasActiveToken: false,
                 refRange: null,
+                refHeaderKind: "cell",
                 dragAnchor: null,
                 isDraggingRange: false,
                 originalText: currentCellText,
               };
-              hideRefHighlight();
+              const caret = editor.textEl?.el?.selectionStart ?? currentFullText.length;
+              renderEditorSyntaxMirror(currentFullText, caret);
+              updateFormulaHighlightsFromText(currentFullText, caret);
+              syncCellAssist(currentFullText, caret);
             }
           };
         }
@@ -1336,7 +1904,9 @@ export const SpreadsheetGrid = memo(
         if (editor && typeof editor.clear === "function") {
           const origClear = editor.clear.bind(editor);
           editor.clear = function () {
-            hideRefHighlight();
+            clearFormulaHighlights();
+            hideCellAssist();
+            renderEditorSyntaxMirror("", 0);
             formulaRefSessionRef.current.isActive = false;
             formulaRefSessionRef.current.hasActiveToken = false;
             formulaRefSessionRef.current.refRange = null;
@@ -1345,77 +1915,411 @@ export const SpreadsheetGrid = memo(
           };
         }
 
-        syncFormulaTextRef.current = (text: string) => {
-          const data = sheetInstance.data;
-          if (!data || !editor) return;
-          const { r, c } = activeCellPosRef.current;
+        // FormulaBar ↔ Grid bridge (never opens or steals focus into canvas editor)
+        setFormulaBarEditStateRef.current = (state: FormulaBarEditState | null) => {
           const session = formulaRefSessionRef.current;
-          session.isActive = text.startsWith("=");
+          formulaBarEditRef.current = state;
+          if (!state || !state.isFocused || !state.text.startsWith("=")) {
+            if (session.source === "bar") {
+              session.isActive = false;
+              session.hasActiveToken = false;
+              session.refRange = null;
+              clearFormulaHighlights();
+              sheetInstance.table?.render?.();
+            }
+            return;
+          }
+          const { r, c } = activeCellPosRef.current;
+          session.isActive = true;
+          session.source = "bar";
           session.targetR = r;
           session.targetC = c;
-          if (!session.hasActiveToken) session.baseText = text;
-
-          if (text.startsWith("=")) {
-            const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
-            const isEditing = editorEl && editorEl.style.display !== "none";
-            if (!isEditing && data.getRect && sheetInstance.getTableOffset) {
-              const sOffset = data.getRect({ sri: r, sci: c, eri: r, eci: c });
-              const tOffset = sheetInstance.getTableOffset();
-              const sPosition = sOffset.top > tOffset.height / 2 ? "bottom" : "top";
-              editor.setOffset?.(sOffset, sPosition);
-              const cell = data.getCell(r, c) || data.getSelectedCell?.();
-              editor.setCell?.(cell, data.getSelectedValidator?.());
-            }
-            editor.setText?.(text);
+          if (isCaretAwaitingFormulaOperand(state.text, state.caretStart)) {
+            session.hasActiveToken = false;
+            session.tokenStart = state.caretStart;
+            session.tokenEnd = state.caretEnd;
           }
+          session.baseText = state.text;
+          updateFormulaHighlightsFromText(state.text, state.caretStart);
+          sheetInstance.table?.render?.();
+        };
+
+        handleFormulaBarNavKeyRef.current = (e: FormulaNavKeyEvent) => {
+          if (!formulaBarEditRef.current?.isFocused) return null;
+          return computeFormulaNavStep(e);
+        };
+
+        cancelActiveFormulaEditRef.current = () => {
+          const session = formulaRefSessionRef.current;
+          session.isActive = false;
+          session.hasActiveToken = false;
+          session.refRange = null;
+          session.isDraggingRange = false;
+          formulaBarEditRef.current = null;
+          clearFormulaHighlights();
+          hideCellAssist();
+          sheetInstance.table?.render?.();
         };
 
         jumpToCellCoordRef.current = (coord: string) => {
-          const cleaned = coord.trim().toUpperCase().replace(/\$/g, "");
-          if (!/^[A-Z]{1,3}\d{1,7}$/.test(cleaned)) return false;
-          try {
-            const { r, c } = XLSX.utils.decode_cell(cleaned);
-            const data = sheetInstance.data;
-            if (!data || r < 0 || c < 0) return false;
-            if (typeof sheetInstance.selector?.set === "function") {
-              sheetInstance.selector.set(r, c);
+          const data = sheetInstance.data;
+          if (!data) return false;
+          const maxRows = data.rows?.len ?? 100;
+          const maxCols = data.cols?.len ?? 26;
+          const target = parseNameBoxInput(coord, maxRows, maxCols);
+          if (!target) return false;
+          const { range, anchor, headerKind } = target;
+          if (data.selector) {
+            if (
+              typeof sheetInstance.selector?.set === "function" &&
+              range.sri === range.eri &&
+              range.sci === range.eci
+            ) {
+              sheetInstance.selector.set(anchor.ri, anchor.ci);
             } else {
-              data.selector?.setIndexes?.(r, c);
-              data.selector?.range?.set?.(r, c, r, c);
+              data.selector.ri = anchor.ri;
+              data.selector.ci = anchor.ci;
+              data.selector.headerMode = headerKind === "cell" ? null : headerKind;
+              data.selector.range?.set?.(range.sri, range.sci, range.eri, range.eci);
+              data.selector.setIndexes?.(anchor.ri, anchor.ci);
+              if (sheetInstance.selector) {
+                sheetInstance.selector.indexes = [anchor.ri, anchor.ci];
+                sheetInstance.selector.moveIndexes = [range.eri, range.eci];
+                sheetInstance.selector.range?.set?.(range.sri, range.sci, range.eri, range.eci);
+              }
             }
-            activeCellPosRef.current = { r, c };
-            selectedRangeRef.current = { sri: r, sci: c, eri: r, eci: c };
-            s.reRender();
-            const cell = data.getCell(r, c);
-            const text = cell?.text !== undefined ? String(cell.text) : "";
-            onActiveCellChangeRef.current(cleaned, text, r, c);
-            onSelectionStatsChangeRef.current(null);
-            return true;
-          } catch {
-            return false;
           }
+          activeCellPosRef.current = { r: anchor.ri, c: anchor.ci };
+          selectedRangeRef.current = range;
+          scrollCellIntoView(anchor.ri, anchor.ci);
+          s.reRender();
+          const cell = data.getCell(anchor.ri, anchor.ci);
+          const text = cell?.text !== undefined ? String(cell.text) : "";
+          const label = formatSelectionRef(range, headerKind);
+          onActiveCellChangeRef.current(label, text, anchor.ri, anchor.ci);
+          if (range.sri === range.eri && range.sci === range.eci) {
+            onSelectionStatsChangeRef.current(null);
+          }
+          return true;
         };
 
-        const handleEditorTextareaInput = () => {
-          const currentText = editor?.inputText || "";
+        const syncEditorFromCaret = () => {
+          const ta = editor?.textEl?.el;
+          if (!ta) return;
+          const currentText = editor?.inputText ?? ta.value;
+          const caretPos = ta.selectionStart ?? currentText.length;
           const session = formulaRefSessionRef.current;
           if (currentText.startsWith("=")) {
             session.isActive = true;
-            if (isFormulaAwaitingOperand(currentText)) {
+            session.source = "cell";
+            if (isCaretAwaitingFormulaOperand(currentText, caretPos)) {
               session.baseText = currentText;
               session.hasActiveToken = false;
-              hideRefHighlight();
-            } else if (!session.hasActiveToken) {
-              session.baseText = currentText;
+              session.mode = "point";
             }
           } else {
             session.isActive = false;
             session.hasActiveToken = false;
-            hideRefHighlight();
+          }
+          renderEditorSyntaxMirror(currentText, caretPos);
+          updateFormulaHighlightsFromText(currentText, caretPos);
+          syncCellAssist(currentText, caretPos);
+          sheetInstance.table?.render?.();
+        };
+
+        const handleEditorTextareaInput = () => {
+          cellAssistSuggestionIdxRef.current = 0;
+          cellTooltipDismissedRef.current = false;
+          syncEditorFromCaret();
+        };
+        const handleEditorTextareaScroll = () => {
+          const ta = editor?.textEl?.el;
+          if (ta) {
+            syntaxMirrorEl.scrollTop = ta.scrollTop;
+            syntaxMirrorEl.scrollLeft = ta.scrollLeft;
           }
         };
 
-        editor?.textEl?.el?.addEventListener("input", handleEditorTextareaInput);
+        const editorTextarea = editor?.textEl?.el;
+        editorTextarea?.addEventListener("input", handleEditorTextareaInput);
+        editorTextarea?.addEventListener("keyup", syncEditorFromCaret);
+        editorTextarea?.addEventListener("click", syncEditorFromCaret);
+        editorTextarea?.addEventListener("scroll", handleEditorTextareaScroll);
+
+        // Power grid keyboard navigation & selection hook
+        hooks?.setOnGridKeyDown?.((sheetInternal: XSpreadsheetSheetInternal, t: KeyboardEvent) => {
+          if (t.isComposing || document.querySelector("dialog[open]")) return false;
+          const activeEl = document.activeElement;
+          if (
+            (activeEl instanceof Element && activeEl.closest(".ws-overlay-viewport")) ||
+            (t.target instanceof Element && t.target.closest(".ws-overlay-viewport"))
+          ) {
+            return false;
+          }
+          const data = sheetInternal?.data;
+          if (!data?.selector) return false;
+          const sheetLike = data as unknown as GridSheetLike;
+          const maxR = Math.max(0, (data.rows?.len ?? 100) - 1);
+          const maxC = Math.max(0, (data.cols?.len ?? 26) - 1);
+          const isCmdOrCtrl = t.ctrlKey || t.metaKey;
+          const key = t.key;
+          const lower = key.toLowerCase();
+
+          const selRange = data.selector.range;
+          const isMultiCell =
+            selRange && (selRange.sri !== selRange.eri || selRange.sci !== selRange.eci);
+
+          const emitActiveCell = (ri: number, ci: number) => {
+            activeCellPosRef.current = { r: ri, c: ci };
+            const cell = data.getCell(ri, ci);
+            const raw = cell?.text !== undefined ? String(cell.text) : "";
+            const text = cell?.formula && !raw.startsWith("=") ? `=${cell.formula}` : raw;
+            onActiveCellChangeRef.current(XLSX.utils.encode_cell({ r: ri, c: ci }), text, ri, ci);
+          };
+
+          const setAnchorAndEnd = (
+            anchorRi: number,
+            anchorCi: number,
+            endRi: number,
+            endCi: number,
+            headerMode?: "row" | "col" | null,
+          ) => {
+            data.selector!.ri = anchorRi;
+            data.selector!.ci = anchorCi;
+            if (headerMode !== undefined) data.selector!.headerMode = headerMode;
+            const sri = headerMode === "col" ? 0 : Math.min(anchorRi, endRi);
+            const eri = headerMode === "col" ? maxR : Math.max(anchorRi, endRi);
+            const sci = headerMode === "row" ? 0 : Math.min(anchorCi, endCi);
+            const eci = headerMode === "row" ? maxC : Math.max(anchorCi, endCi);
+            data.selector!.range?.set?.(sri, sci, eri, eci);
+            if (sheetInternal.selector) {
+              sheetInternal.selector.indexes = [anchorRi, anchorCi];
+              sheetInternal.selector.moveIndexes = [endRi, endCi];
+              sheetInternal.selector.setEnd?.(
+                headerMode === "col" ? -1 : endRi,
+                headerMode === "row" ? -1 : endCi,
+                false,
+              );
+            }
+            selectedRangeRef.current = { sri, sci, eri, eci };
+            scrollCellIntoView(endRi, endCi);
+            sheetInternal.table?.render?.();
+            emitActiveCell(anchorRi, anchorCi);
+          };
+
+          const moveSingleTo = (ri: number, ci: number) => {
+            const merge = data.merges?.getFirstIncludes?.(ri, ci);
+            const tr = merge ? merge.sri : ri;
+            const tc = merge ? merge.sci : ci;
+            data.selector!.headerMode = null;
+            if (typeof sheetInternal.selector?.set === "function") {
+              sheetInternal.selector.set(tr, tc);
+            } else {
+              data.selector!.setIndexes?.(tr, tc);
+              data.selector!.range?.set?.(tr, tc, tr, tc);
+            }
+            selectedRangeRef.current = merge ?? { sri: tr, sci: tc, eri: tr, eci: tc };
+            scrollCellIntoView(tr, tc);
+            sheetInternal.table?.render?.();
+            emitActiveCell(tr, tc);
+          };
+
+          // Ctrl/Cmd + Shift + Z -> Redo
+          if (isCmdOrCtrl && t.shiftKey && lower === "z") {
+            t.preventDefault();
+            sheetInternal.redo?.();
+            setOverlayLayoutVersion((v) => v + 1);
+            return true;
+          }
+
+          // F2 -> merge-safe edit
+          if (key === "F2" && !isCmdOrCtrl && !t.altKey) {
+            t.preventDefault();
+            openEditorAtActiveCell(data);
+            return true;
+          }
+
+          // Leading symbol quick-edit: + - . ( '
+          if (
+            !isCmdOrCtrl &&
+            !t.altKey &&
+            (key === "+" || key === "-" || key === "." || key === "(" || key === "'")
+          ) {
+            t.preventDefault();
+            openEditorAtActiveCell(data, key);
+            return true;
+          }
+
+          // Enter / Shift+Enter / Tab / Shift+Tab cycling inside multi-cell selections
+          if ((key === "Enter" || key === "Tab") && !isCmdOrCtrl && !t.altKey) {
+            if (isMultiCell && selRange) {
+              t.preventDefault();
+              const next = computeNextCellInSelection(
+                selRange,
+                data.selector.ri,
+                data.selector.ci,
+                key,
+                t.shiftKey,
+              );
+              data.selector.setIndexes?.(next.ri, next.ci);
+              if (sheetInternal.selector) {
+                sheetInternal.selector.indexes = [next.ri, next.ci];
+              }
+              scrollCellIntoView(next.ri, next.ci);
+              sheetInternal.table?.render?.();
+              emitActiveCell(next.ri, next.ci);
+              return true;
+            }
+            if (key === "Enter" && !t.shiftKey) {
+              t.preventDefault();
+              openEditorAtActiveCell(data);
+              return true;
+            }
+            return false;
+          }
+
+          // Smart 2-stage Ctrl/Cmd + A
+          if (isCmdOrCtrl && !t.shiftKey && lower === "a") {
+            t.preventDefault();
+            const region = computeCurrentDataRegion(sheetLike, data.selector.ri, data.selector.ci);
+            const alreadyRegion =
+              region &&
+              selRange &&
+              selRange.sri === region.sri &&
+              selRange.sci === region.sci &&
+              selRange.eri === region.eri &&
+              selRange.eci === region.eci;
+            if (!region || alreadyRegion) {
+              handleSelectAllRef.current();
+            } else {
+              setAnchorAndEnd(region.sri, region.sci, region.eri, region.eci, null);
+            }
+            return true;
+          }
+
+          // Ctrl/Cmd + Space (column), Shift + Space (row), Ctrl/Cmd + Shift + Space (all)
+          if (key === " " && (isCmdOrCtrl || t.shiftKey)) {
+            t.preventDefault();
+            if (isCmdOrCtrl && t.shiftKey) {
+              handleSelectAllRef.current();
+            } else if (isCmdOrCtrl) {
+              const sci = selRange?.sci ?? data.selector.ci;
+              const eci = selRange?.eci ?? data.selector.ci;
+              setAnchorAndEnd(data.selector.ri, sci, maxR, eci, "col");
+            } else {
+              const sri = selRange?.sri ?? data.selector.ri;
+              const eri = selRange?.eri ?? data.selector.ri;
+              setAnchorAndEnd(sri, data.selector.ci, eri, maxC, "row");
+            }
+            return true;
+          }
+
+          // Arrow / Ctrl+Arrow / Shift+Arrow / Ctrl+Shift+Arrow
+          if (
+            key === "ArrowUp" ||
+            key === "ArrowDown" ||
+            key === "ArrowLeft" ||
+            key === "ArrowRight"
+          ) {
+            if (!isCmdOrCtrl && !t.shiftKey) return false;
+            const dir: NavDirection =
+              key === "ArrowUp"
+                ? "up"
+                : key === "ArrowDown"
+                  ? "down"
+                  : key === "ArrowLeft"
+                    ? "left"
+                    : "right";
+            const moveIdx = sheetInternal.selector?.moveIndexes ?? [
+              data.selector.ri,
+              data.selector.ci,
+            ];
+            const fromR = t.shiftKey ? moveIdx[0] : data.selector.ri;
+            const fromC = t.shiftKey ? moveIdx[1] : data.selector.ci;
+            const target = isCmdOrCtrl
+              ? computeJumpTarget(sheetLike, fromR, fromC, dir)
+              : {
+                  ri: Math.max(
+                    0,
+                    Math.min(maxR, fromR + (dir === "down" ? 1 : dir === "up" ? -1 : 0)),
+                  ),
+                  ci: Math.max(
+                    0,
+                    Math.min(maxC, fromC + (dir === "right" ? 1 : dir === "left" ? -1 : 0)),
+                  ),
+                };
+            t.preventDefault();
+            if (t.shiftKey) {
+              setAnchorAndEnd(
+                data.selector.ri,
+                data.selector.ci,
+                target.ri,
+                target.ci,
+                data.selector.headerMode ?? null,
+              );
+            } else {
+              moveSingleTo(target.ri, target.ci);
+            }
+            return true;
+          }
+
+          // Home / Shift+Home / Ctrl+Home / Ctrl+Shift+Home / Ctrl+End / Ctrl+Shift+End
+          if (key === "Home" || (key === "End" && isCmdOrCtrl)) {
+            t.preventDefault();
+            const target =
+              key === "Home"
+                ? isCmdOrCtrl
+                  ? { ri: 0, ci: 0 }
+                  : { ri: data.selector.ri, ci: 0 }
+                : computeLastUsedCell(sheetLike);
+            if (t.shiftKey) {
+              setAnchorAndEnd(data.selector.ri, data.selector.ci, target.ri, target.ci, null);
+            } else {
+              moveSingleTo(target.ri, target.ci);
+            }
+            return true;
+          }
+
+          // PageUp / PageDown (+ Shift / Alt)
+          if (key === "PageUp" || key === "PageDown") {
+            t.preventDefault();
+            const pDir: PageDirection = t.altKey
+              ? key === "PageUp"
+                ? "pageLeft"
+                : "pageRight"
+              : key === "PageUp"
+                ? "pageUp"
+                : "pageDown";
+            const tOff = sheetInternal.getTableOffset?.() ?? { width: 800, height: 500 };
+            const moveIdx = sheetInternal.selector?.moveIndexes ?? [
+              data.selector.ri,
+              data.selector.ci,
+            ];
+            const fromR = t.shiftKey ? moveIdx[0] : data.selector.ri;
+            const fromC = t.shiftKey ? moveIdx[1] : data.selector.ci;
+            const target = computePageJump(
+              sheetLike,
+              fromR,
+              fromC,
+              t.altKey ? tOff.width - 60 : tOff.height - 26,
+              pDir,
+            );
+            if (t.shiftKey) {
+              setAnchorAndEnd(
+                data.selector.ri,
+                data.selector.ci,
+                target.ri,
+                target.ci,
+                data.selector.headerMode ?? null,
+              );
+            } else {
+              moveSingleTo(target.ri, target.ci);
+            }
+            return true;
+          }
+
+          return false;
+        });
 
         // Wrap selector.set so keyboard navigation into merged cells targets top-left cell
         const selector = sheetInstance.selector;
@@ -1894,7 +2798,7 @@ export const SpreadsheetGrid = memo(
         window.addEventListener("mousemove", handleWindowMouseMove);
         window.addEventListener("mouseup", handleWindowMouseUp);
 
-        // Formula Reference Point-and-Click & pixel-deduplicated drag
+        // Formula Reference Point-and-Click & pixel-deduplicated drag (cells, row headers 1:500, col headers A:D)
         let cleanupActiveDrag: (() => void) | null = null;
 
         const handleFormulaCaptureMouseDown = (e: MouseEvent) => {
@@ -1902,7 +2806,7 @@ export const SpreadsheetGrid = memo(
           const target = e.target as HTMLElement | null;
           if (target?.closest(".ws-overlay-viewport")) return;
           const data = sheetInstance.data;
-          if (!data || !editor) return;
+          if (!data) return;
           const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
           const isEditorVisible = Boolean(editorEl && editorEl.style.display !== "none");
           if (editorEl && editorEl.contains(e.target as Node)) return;
@@ -1914,11 +2818,20 @@ export const SpreadsheetGrid = memo(
             return;
           }
           const session = formulaRefSessionRef.current;
-          const currentText = editor.inputText || "";
-          const isEditingFormula =
-            (isEditorVisible && currentText.startsWith("=")) || session.isActive;
-          if (!isEditingFormula) return;
-          if (!isFormulaAwaitingOperand(currentText) && !session.hasActiveToken) return;
+          const barState = formulaBarEditRef.current;
+          const isBarEditingFormula = Boolean(barState?.isFocused && barState.text.startsWith("="));
+          const isCellEditingFormula = Boolean(
+            isEditorVisible && (editor?.inputText ?? "").startsWith("="),
+          );
+          if (!isBarEditingFormula && !isCellEditingFormula) return;
+
+          const activeText = isBarEditingFormula ? barState!.text : (editor?.inputText ?? "");
+          const activeCaret = isBarEditingFormula
+            ? barState!.caretStart
+            : (editor?.textEl?.el?.selectionStart ?? activeText.length);
+          if (!isCaretAwaitingFormulaOperand(activeText, activeCaret) && !session.hasActiveToken) {
+            return;
+          }
 
           const overlayer = container.querySelector(
             ".x-spreadsheet-overlayer",
@@ -1927,49 +2840,66 @@ export const SpreadsheetGrid = memo(
           const rect = overlayer.getBoundingClientRect();
           const offsetX = e.clientX - rect.left;
           const offsetY = e.clientY - rect.top;
-          if (offsetY <= (data.rows?.height || 26) || offsetX <= (data.cols?.indexWidth || 60))
-            return;
-          const cellRect = data.getCellRectByXY(offsetX, offsetY);
-          const { ri, ci } = cellRect;
-          if (ri < 0 || ci < 0 || (ri === session.targetR && ci === session.targetC)) return;
+          const fh = data.rows?.height || 26;
+          const fw = data.cols?.indexWidth || 60;
+          if (offsetY <= fh && offsetX <= fw) return; // corner box
 
+          const isRowHeader = offsetX <= fw && offsetY > fh;
+          const isColHeader = offsetY <= fh && offsetX > fw;
+          const cellRect = data.getCellRectByXY(offsetX, offsetY);
+          const maxR = Math.max(0, (data.rows?.len ?? 100) - 1);
+          const maxC = Math.max(0, (data.cols?.len ?? 26) - 1);
+          const ri = Math.max(0, Math.min(cellRect.ri, maxR));
+          const ci = Math.max(0, Math.min(cellRect.ci, maxC));
+
+          if (!isRowHeader && !isColHeader && ri === session.targetR && ci === session.targetC) {
+            return;
+          }
+
+          // Prevent blur on #ws-formula-input or editor textarea!
           e.preventDefault();
           e.stopPropagation();
           e.stopImmediatePropagation();
 
-          if (!isEditorVisible && data.getRect && sheetInstance.getTableOffset) {
-            const sOffset = data.getRect({
-              sri: session.targetR,
-              sci: session.targetC,
-              eri: session.targetR,
-              eci: session.targetC,
-            });
-            const tOffset = sheetInstance.getTableOffset();
-            editor.setOffset?.(sOffset, sOffset.top > tOffset.height / 2 ? "bottom" : "top");
-            const cell = data.getCell(session.targetR, session.targetC) || data.getSelectedCell?.();
-            editor.setCell?.(cell, data.getSelectedValidator?.());
+          session.source = isBarEditingFormula ? "bar" : "cell";
+          session.mode = "point";
+          const headerKind: "cell" | "row" | "col" = isRowHeader
+            ? "row"
+            : isColHeader
+              ? "col"
+              : "cell";
+
+          let sri = ri;
+          let sci = ci;
+          let eri = ri;
+          let eci = ci;
+          if (e.shiftKey && session.hasActiveToken && session.dragAnchor) {
+            const anchor = session.dragAnchor;
+            sri = headerKind === "col" ? 0 : Math.min(anchor.ri, ri);
+            eri = headerKind === "col" ? maxR : Math.max(anchor.ri, ri);
+            sci = headerKind === "row" ? 0 : Math.min(anchor.ci, ci);
+            eci = headerKind === "row" ? maxC : Math.max(anchor.ci, ci);
+          } else {
+            if (headerKind === "row") {
+              sci = 0;
+              eci = maxC;
+            } else if (headerKind === "col") {
+              sri = 0;
+              eri = maxR;
+            } else {
+              const merge = data.merges?.getFirstIncludes?.(ri, ci);
+              if (merge) {
+                sri = merge.sri;
+                sci = merge.sci;
+                eri = merge.eri;
+                eci = merge.eci;
+              }
+            }
+            session.dragAnchor = { ri: sri, ci: sci };
           }
 
-          const merge = data.merges?.getFirstIncludes?.(ri, ci);
-          const sri = merge ? merge.sri : ri;
-          const sci = merge ? merge.sci : ci;
-          const eri = merge ? merge.eri : ri;
-          const eci = merge ? merge.eci : ci;
-          const targetCoord = XLSX.utils.encode_cell({ r: session.targetR, c: session.targetC });
-
-          if (!session.hasActiveToken) session.baseText = currentText;
-          const refCoord =
-            sri === eri && sci === eci
-              ? XLSX.utils.encode_cell({ r: sri, c: sci })
-              : `${XLSX.utils.encode_cell({ r: sri, c: sci })}:${XLSX.utils.encode_cell({ r: eri, c: eci })}`;
-          const newFormula = session.baseText + refCoord;
-          editor.setText?.(newFormula);
-          session.hasActiveToken = true;
-          session.refRange = { sri, sci, eri, eci };
-          session.dragAnchor = { ri, ci };
           session.isDraggingRange = true;
-          updateRefHighlight(session.refRange);
-          onActiveCellChangeRef.current(targetCoord, newFormula, session.targetR, session.targetC);
+          applyRangeRefToSession(sri, sci, eri, eci, headerKind);
 
           let lastRi = ri;
           let lastCi = ci;
@@ -1983,31 +2913,20 @@ export const SpreadsheetGrid = memo(
               moveEvt.clientX - rect.left,
               moveEvt.clientY - rect.top,
             );
-            if (!curRect || curRect.ri < 0 || curRect.ci < 0) return;
-            if (curRect.ri === lastRi && curRect.ci === lastCi) return;
-            lastRi = curRect.ri;
-            lastCi = curRect.ci;
+            if (!curRect) return;
+            const curR = Math.max(0, Math.min(curRect.ri, maxR));
+            const curC = Math.max(0, Math.min(curRect.ci, maxC));
+            if (curR === lastRi && curC === lastCi) return;
+            lastRi = curR;
+            lastCi = curC;
 
             const anchor = session.dragAnchor;
             if (!anchor) return;
-            const curSri = Math.min(anchor.ri, curRect.ri);
-            const curSci = Math.min(anchor.ci, curRect.ci);
-            const curEri = Math.max(anchor.ri, curRect.ri);
-            const curEci = Math.max(anchor.ci, curRect.ci);
-            const rangeCoord =
-              curSri === curEri && curSci === curEci
-                ? XLSX.utils.encode_cell({ r: curSri, c: curSci })
-                : `${XLSX.utils.encode_cell({ r: curSri, c: curSci })}:${XLSX.utils.encode_cell({ r: curEri, c: curEci })}`;
-            const updatedFormula = session.baseText + rangeCoord;
-            editor.setText?.(updatedFormula);
-            session.refRange = { sri: curSri, sci: curSci, eri: curEri, eci: curEci };
-            updateRefHighlight(session.refRange);
-            onActiveCellChangeRef.current(
-              targetCoord,
-              updatedFormula,
-              session.targetR,
-              session.targetC,
-            );
+            const nsri = headerKind === "col" ? 0 : Math.min(anchor.ri, curR);
+            const neri = headerKind === "col" ? maxR : Math.max(anchor.ri, curR);
+            const nsci = headerKind === "row" ? 0 : Math.min(anchor.ci, curC);
+            const neci = headerKind === "row" ? maxC : Math.max(anchor.ci, curC);
+            applyRangeRefToSession(nsri, nsci, neri, neci, headerKind);
           };
 
           const handleDragMouseUp = () => {
@@ -2015,7 +2934,9 @@ export const SpreadsheetGrid = memo(
             window.removeEventListener("mousemove", handleDragMouseMove, true);
             window.removeEventListener("mouseup", handleDragMouseUp, true);
             cleanupActiveDrag = null;
-            editor.textEl?.el?.focus();
+            if (session.source === "cell") {
+              editor?.textEl?.el?.focus();
+            }
           };
 
           cleanupActiveDrag = handleDragMouseUp;
@@ -2027,14 +2948,118 @@ export const SpreadsheetGrid = memo(
           if (e.isComposing || document.querySelector("dialog[open]")) return;
           const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
           if (!editorEl || editorEl.style.display === "none" || !editor) return;
-          const currentText = editor.inputText || "";
+          const ta = editor.textEl?.el;
+          if (!ta || document.activeElement !== ta) return;
+          const currentText = editor.inputText ?? ta.value;
+          const caret = ta.selectionStart ?? currentText.length;
           const session = formulaRefSessionRef.current;
+          const ac = currentText.startsWith("=")
+            ? getFormulaAutocompleteContext(currentText, caret)
+            : null;
+          const hasAc = Boolean(ac && ac.matches.length > 0);
+
+          if (hasAc) {
+            const idx = Math.max(
+              0,
+              Math.min(cellAssistSuggestionIdxRef.current, ac!.matches.length - 1),
+            );
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              e.stopPropagation();
+              cellAssistSuggestionIdxRef.current = (idx + 1) % ac!.matches.length;
+              syncCellAssist(currentText, caret);
+              return;
+            }
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              e.stopPropagation();
+              cellAssistSuggestionIdxRef.current =
+                (idx - 1 + ac!.matches.length) % ac!.matches.length;
+              syncCellAssist(currentText, caret);
+              return;
+            }
+            if ((e.key === "Tab" || e.key === "Enter") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              selectCellSuggestionRef.current(ac!.matches[idx]);
+              return;
+            }
+          }
+
+          if (e.key === "F2" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            session.mode = session.mode === "point" ? "edit" : "point";
+            return;
+          }
+
+          if (
+            e.key === "F4" &&
+            currentText.startsWith("=") &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey
+          ) {
+            const refTok = findRefTokenAtCaret(currentText, caret);
+            if (refTok) {
+              e.preventDefault();
+              e.stopPropagation();
+              const cycled = cycleReferenceAbsoluteMode(refTok.text);
+              const nextText =
+                currentText.slice(0, refTok.start) + cycled + currentText.slice(refTok.end);
+              const nextPos = refTok.start + cycled.length;
+              editor.inputText = nextText;
+              ta.value = nextText;
+              ta.setSelectionRange(nextPos, nextPos);
+              editor.textlineEl?.html?.(nextText);
+              renderEditorSyntaxMirror(nextText, nextPos);
+              updateFormulaHighlightsFromText(nextText, nextPos);
+              syncCellAssist(nextText, nextPos);
+              sheetInstance.table?.render?.();
+              return;
+            }
+          }
+
+          // Keyboard pointing in Point Mode
+          if (
+            currentText.startsWith("=") &&
+            !hasAc &&
+            session.mode === "point" &&
+            (e.key === "ArrowUp" ||
+              e.key === "ArrowDown" ||
+              e.key === "ArrowLeft" ||
+              e.key === "ArrowRight" ||
+              e.key === "Home" ||
+              e.key === "End" ||
+              e.key === "PageUp" ||
+              e.key === "PageDown" ||
+              ((e.ctrlKey || e.metaKey || e.shiftKey) && e.key === " "))
+          ) {
+            session.source = "cell";
+            const navRes = computeFormulaNavStep({
+              key: e.key,
+              shiftKey: e.shiftKey,
+              ctrlKey: e.ctrlKey,
+              metaKey: e.metaKey,
+              altKey: e.altKey,
+            });
+            if (navRes) {
+              e.preventDefault();
+              e.stopPropagation();
+              return;
+            }
+          }
 
           if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.altKey && !e.metaKey) {
             if (currentText.startsWith("=")) {
               const closed = autoCloseParentheses(currentText);
-              if (closed !== currentText) editor.setText?.(closed);
-              hideRefHighlight();
+              if (closed !== currentText) {
+                editor.inputText = closed;
+                ta.value = closed;
+                editor.textlineEl?.html?.(closed);
+              }
+              clearFormulaHighlights();
+              hideCellAssist();
               session.isActive = false;
               session.hasActiveToken = false;
               session.refRange = null;
@@ -2042,74 +3067,40 @@ export const SpreadsheetGrid = memo(
           } else if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
-            hideRefHighlight();
+            const hasCall =
+              currentText.startsWith("=") && getActiveFormulaCall(currentText, caret) !== null;
+            if (hasAc || (hasCall && !cellTooltipDismissedRef.current)) {
+              cellTooltipDismissedRef.current = true;
+              syncCellAssist(currentText, caret);
+              return;
+            }
+            // Clean blank-safe revert without triggering editor.setText() async refocus
+            clearFormulaHighlights();
+            hideCellAssist();
+            sheetInstance.data?.rows?.setCellText?.(
+              session.targetR,
+              session.targetC,
+              session.originalText,
+            );
+            getXSpreadsheetHooks()?.bumpDataVersion();
+            editor.inputText = "";
+            editor.clear?.();
             session.isActive = false;
             session.hasActiveToken = false;
             session.refRange = null;
-            editor.setText?.(session.originalText);
-            editor.clear?.();
+            const targetCoord = XLSX.utils.encode_cell({ r: session.targetR, c: session.targetC });
+            onActiveCellChangeRef.current(
+              targetCoord,
+              session.originalText,
+              session.targetR,
+              session.targetC,
+            );
             sheetInstance.table?.render?.();
           }
         };
 
-        const handleGridKeyDown = (e: KeyboardEvent) => {
-          if (
-            e.key !== "Enter" ||
-            e.shiftKey ||
-            e.ctrlKey ||
-            e.altKey ||
-            e.metaKey ||
-            e.isComposing ||
-            document.querySelector("dialog[open]")
-          ) {
-            return;
-          }
-          const activeEl = document.activeElement;
-          if (
-            (activeEl instanceof Element && activeEl.closest(".ws-overlay-viewport")) ||
-            (e.target instanceof Element && e.target.closest(".ws-overlay-viewport"))
-          ) {
-            return;
-          }
-          const isInsideGrid = container.contains(activeEl) || activeEl === document.body;
-          if (!isInsideGrid && !sheetInstance.focusing) return;
-          if (activeEl && (activeEl.tagName === "INPUT" || activeEl.tagName === "TEXTAREA")) {
-            if (!container.contains(activeEl)) return;
-          }
-          const editorEl = container.querySelector(".x-spreadsheet-editor") as HTMLElement | null;
-          if (editorEl && editorEl.style.display !== "none") return;
-
-          e.preventDefault();
-          e.stopPropagation();
-
-          const data = sheetInstance.data;
-          if (
-            !editor ||
-            !data?.selector ||
-            !data.getSelectedRect ||
-            !sheetInstance.getTableOffset
-          ) {
-            return;
-          }
-          const { ri, ci } = data.selector;
-          const merge = data.merges?.getFirstIncludes?.(ri, ci);
-          const targetR = merge ? merge.sri : ri;
-          const targetC = merge ? merge.sci : ci;
-          if (merge && (data.selector.ri !== targetR || data.selector.ci !== targetC)) {
-            data.selector.setIndexes?.(targetR, targetC);
-            if (sheetInstance.selector) sheetInstance.selector.indexes = [targetR, targetC];
-          }
-          const sOffset = data.getSelectedRect();
-          const tOffset = sheetInstance.getTableOffset();
-          editor.setOffset?.(sOffset, sOffset.top > tOffset.height / 2 ? "bottom" : "top");
-          const cell = data.getCell(targetR, targetC) || data.getSelectedCell?.();
-          editor.setCell?.(cell, data.getSelectedValidator?.());
-          sheetInstance.clearClipboard?.();
-        };
-
         container.addEventListener("mousedown", handleFormulaCaptureMouseDown, true);
         window.addEventListener("keydown", handleFormulaKeyDownCapture, true);
-        window.addEventListener("keydown", handleGridKeyDown, true);
 
         // Observe devicePixelRatio changes when moving across 1x/2x displays
         let dprMedia: MediaQueryList | null = null;
@@ -2133,6 +3124,10 @@ export const SpreadsheetGrid = memo(
           stopAutoScroll();
           uninstallFormulaHook();
           hooks?.setCellImageRenderer(null);
+          hooks?.setCellColorResolver?.(null);
+          hooks?.setBorderColorResolver?.(null);
+          hooks?.setOnGridKeyDown?.(null);
+          hooks?.setOnRenderFormulaHighlights?.(null);
           hooks?.setFonts?.(null);
           hooks?.setOnFontSelect?.(null);
           hooks?.setAutofillHandler?.(null);
@@ -2146,9 +3141,11 @@ export const SpreadsheetGrid = memo(
           setOverlayDataProxy(null);
           window.removeEventListener("keydown", handleFormulaKeyDownCapture, true);
           container.removeEventListener("mousedown", handleFormulaCaptureMouseDown, true);
-          editor?.textEl?.el?.removeEventListener("input", handleEditorTextareaInput);
-          if (refHighlightEl.parentNode) refHighlightEl.parentNode.removeChild(refHighlightEl);
-          window.removeEventListener("keydown", handleGridKeyDown, true);
+          editorTextarea?.removeEventListener("input", handleEditorTextareaInput);
+          editorTextarea?.removeEventListener("keyup", syncEditorFromCaret);
+          editorTextarea?.removeEventListener("click", syncEditorFromCaret);
+          editorTextarea?.removeEventListener("scroll", handleEditorTextareaScroll);
+          if (syntaxMirrorEl.parentNode) syntaxMirrorEl.parentNode.removeChild(syntaxMirrorEl);
           container.removeEventListener("dblclick", handleBorderDblClick, true);
           container.removeEventListener("mousedown", handleContainerMouseDown);
           window.removeEventListener("mousemove", handleWindowMouseMove);
@@ -2186,6 +3183,22 @@ export const SpreadsheetGrid = memo(
             onAnnounce={onAnnounce}
             scrollSyncRef={overlayScrollSyncRef}
             layoutVersion={overlayLayoutVersion}
+          />
+          <FormulaAssistPopover
+            anchorRect={cellAssistState.anchorRect}
+            autocomplete={cellAssistState.autocomplete}
+            activeCall={cellAssistState.activeCall}
+            activeSuggestionIndex={cellAssistState.activeSuggestionIndex}
+            isTooltipDismissed={cellAssistState.isTooltipDismissed}
+            onSelectSuggestion={(entry) => selectCellSuggestionRef.current(entry)}
+            onHoverSuggestion={(idx) => {
+              cellAssistSuggestionIdxRef.current = idx;
+              setCellAssistState((prev) => ({ ...prev, activeSuggestionIndex: idx }));
+            }}
+            onDismissTooltip={() => {
+              cellTooltipDismissedRef.current = true;
+              setCellAssistState((prev) => ({ ...prev, isTooltipDismissed: true }));
+            }}
           />
         </div>
       );

@@ -1,7 +1,13 @@
 import { useState, useRef, useEffect, useCallback, useMemo, lazy, Suspense } from "react";
 import { Header } from "./components/Header";
 import { HomeScreen, type RecoverableSessionSummary } from "./components/HomeScreen";
-import { FormulaBar, type SelectionStats } from "./components/FormulaBar";
+import {
+  FormulaBar,
+  type FormulaBarEditState,
+  type FormulaBarHandle,
+  type FormulaNavKeyEvent,
+  type SelectionStats,
+} from "./components/FormulaBar";
 import { SpreadsheetGrid, type SpreadsheetGridRef } from "./components/SpreadsheetGrid";
 import { DragDropOverlay } from "./components/DragDropOverlay";
 import { RecoveryToast, type RecoveryToastItem } from "./components/RecoveryToast";
@@ -132,6 +138,7 @@ export function App() {
   const [announcement, setAnnouncement] = useState("");
 
   const gridRef = useRef<SpreadsheetGridRef>(null);
+  const formulaBarRef = useRef<FormulaBarHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const pendingImageModeRef = useRef<"in-cell" | "over-cell">("in-cell");
@@ -845,13 +852,28 @@ export function App() {
     [activeCellRow, activeCellCol, scheduleAutosave],
   );
 
-  const handleFormulaBarTextChange = useCallback((text: string) => {
-    setActiveCellText(text);
-    gridRef.current?.syncFormulaText(text);
+  const handleFormulaBarEditStateChange = useCallback((state: FormulaBarEditState | null) => {
+    gridRef.current?.setFormulaBarEditingState(state);
+  }, []);
+
+  const handleFormulaBarNavKey = useCallback((e: FormulaNavKeyEvent) => {
+    return gridRef.current?.handleFormulaBarNavKey(e) ?? null;
+  }, []);
+
+  const handleCancelFormulaEdit = useCallback(() => {
+    gridRef.current?.cancelActiveFormulaEdit();
+  }, []);
+
+  const handleFormulaBarPatch = useCallback((text: string, caretPos: number) => {
+    formulaBarRef.current?.applyPointedRef(text, caretPos);
   }, []);
 
   const handleInsertFormula = useCallback(
     (formulaTemplate: string) => {
+      if (formulaTemplate.endsWith("(")) {
+        formulaBarRef.current?.startFormulaEdit(formulaTemplate);
+        return;
+      }
       gridRef.current?.setCellText(activeCellRow, activeCellCol, formulaTemplate);
       setActiveCellText(formulaTemplate);
       scheduleAutosave();
@@ -1054,6 +1076,9 @@ export function App() {
       } else if (isCmdOrCtrl && !e.shiftKey && key === "p" && inEditor) {
         e.preventDefault();
         shortcutHandlersRef.current.handlePrint();
+      } else if (isCmdOrCtrl && !e.shiftKey && key === "g" && inEditor) {
+        e.preventDefault();
+        formulaBarRef.current?.focusCoordInput();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1134,10 +1159,13 @@ export function App() {
           />
 
           <FormulaBar
+            ref={formulaBarRef}
             activeCellCoord={activeCellCoord}
             activeCellText={activeCellText}
             onCommitCellText={handleCommitCellText}
-            onTextChange={handleFormulaBarTextChange}
+            onFormulaEditStateChange={handleFormulaBarEditStateChange}
+            onFormulaNavKey={handleFormulaBarNavKey}
+            onCancelFormulaEdit={handleCancelFormulaEdit}
             onOpenFormulaGuide={handleOpenFormulaGuide}
             onJumpToCoord={handleJumpToCoord}
             onFocusGrid={handleFocusGrid}
@@ -1160,6 +1188,7 @@ export function App() {
               }}
               onActiveCellChange={handleActiveCellChange}
               onSelectionStatsChange={setSelectionStats}
+              onFormulaBarPatch={handleFormulaBarPatch}
               onPrintRequest={handlePrint}
               onAllSheetsDeleted={handleAllSheetsDeleted}
               onAnnounce={announce}

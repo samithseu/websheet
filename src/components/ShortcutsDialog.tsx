@@ -12,22 +12,63 @@ interface ShortcutItem {
   description: string;
 }
 
-const SHORTCUTS: ShortcutItem[] = [
-  { key: "Ctrl / ⌘ + S", description: "Save spreadsheet as .xlsx" },
-  { key: "Ctrl / ⌘ + O", description: "Open local spreadsheet file" },
-  { key: "Ctrl / ⌘ + F", description: "Find & Replace across workbook" },
-  { key: "Ctrl / ⌘ + E", description: "Flash Fill pattern from adjacent column" },
-  { key: "Double-click fill handle", description: "Auto-Fill down to match adjacent column" },
-  { key: "Ctrl / ⌘ + P", description: "Print sheet / Export to PDF" },
-  { key: "Ctrl / ⌘ + Shift + T", description: "Restore most recently closed worksheet tab" },
-  { key: "Ctrl / ⌘ + Z", description: "Undo last change" },
-  { key: "Ctrl / ⌘ + Y", description: "Redo last change" },
-  { key: "Ctrl / ⌘ + C / X / V", description: "Copy, cut, or paste selected cells" },
-  { key: "Enter", description: "Edit selected cell or commit edit" },
-  { key: "Tab", description: "Commit edit and move right" },
-  { key: "Arrow / Shift + Arrow", description: "Move cell selection or nudge selected overlay" },
-  { key: "Delete / Backspace", description: "Clear cells or delete selected overlay" },
-  { key: "Escape", description: "Cancel edit, deselect overlay, or close dialog" },
+interface ShortcutGroup {
+  title: string;
+  items: ShortcutItem[];
+}
+
+const SHORTCUT_GROUPS: ShortcutGroup[] = [
+  {
+    title: "File & Edit",
+    items: [
+      { key: "Ctrl / ⌘ + S", description: "Save spreadsheet as .xlsx" },
+      { key: "Ctrl / ⌘ + O", description: "Open local spreadsheet file" },
+      { key: "Ctrl / ⌘ + F", description: "Find & Replace across workbook" },
+      { key: "Ctrl / ⌘ + P", description: "Print sheet / Export to PDF" },
+      { key: "Ctrl / ⌘ + Z", description: "Undo last change" },
+      { key: "Ctrl / ⌘ + Y / Shift + Z", description: "Redo last change" },
+      { key: "Ctrl / ⌘ + C / X / V", description: "Copy, cut, or paste selected cells" },
+      { key: "Ctrl / ⌘ + E", description: "Flash Fill pattern from adjacent column" },
+      { key: "Double-click fill handle", description: "Auto-Fill down to match adjacent column" },
+      { key: "Ctrl / ⌘ + Shift + T", description: "Restore most recently closed worksheet tab" },
+      { key: "Delete / Backspace", description: "Clear cells or delete selected overlay" },
+    ],
+  },
+  {
+    title: "Navigation & Selection",
+    items: [
+      { key: "Arrow / Shift + Arrow", description: "Move or extend cell selection" },
+      { key: "Ctrl / ⌘ + Arrow", description: "Jump to edge of data region" },
+      { key: "Ctrl / ⌘ + Shift + Arrow", description: "Extend selection to edge of data region" },
+      {
+        key: "Shift + Click",
+        description: "Extend selection on cells, row headers, or col headers",
+      },
+      { key: "Home / Shift + Home", description: "Jump or select to column A" },
+      { key: "Ctrl / ⌘ + Home / End", description: "Jump to A1 or last used cell" },
+      { key: "PageUp / PageDown", description: "Scroll selection by one viewport (+ Shift / Alt)" },
+      {
+        key: "Ctrl / ⌘ + A",
+        description: "Select current data region; press again for full sheet",
+      },
+      { key: "Ctrl / ⌘ + Space", description: "Select entire column(s)" },
+      { key: "Shift + Space", description: "Select entire row(s)" },
+      { key: "Ctrl / ⌘ + G", description: "Focus Name Box (jump to A1, A1:D100, 1:500, A:D)" },
+      { key: "Enter / Tab (+ Shift)", description: "Cycle inside a multi-cell selection" },
+    ],
+  },
+  {
+    title: "Formula Editing",
+    items: [
+      { key: "F2", description: "Edit cell or toggle Point / Edit mode in formulas" },
+      { key: "F4", description: "Cycle $A$1 / A$1 / $A1 / A1 reference mode" },
+      {
+        key: "Click / Drag / Shift + Click",
+        description: "Insert cell, row (1:5), or column (A:D) refs",
+      },
+      { key: "Escape", description: "Dismiss formula hint, cancel edit, or close dialog" },
+    ],
+  },
 ];
 
 export const ShortcutsDialog: React.FC<ShortcutsDialogProps> = ({ isOpen, onClose }) => {
@@ -46,7 +87,7 @@ export const ShortcutsDialog: React.FC<ShortcutsDialogProps> = ({ isOpen, onClos
               >
                 Keyboard Shortcuts & Help
               </h2>
-              <p className="text-xs text-muted">Navigation, tab recovery, and overlay controls</p>
+              <p className="text-xs text-muted">Navigation, selection, and formula editing</p>
             </div>
           </div>
           <button
@@ -59,27 +100,34 @@ export const ShortcutsDialog: React.FC<ShortcutsDialogProps> = ({ isOpen, onClos
           </button>
         </div>
 
-        <div className="p-6 max-h-[60vh] overflow-y-auto space-y-4">
-          <div className="ui-table-wrap">
-            <table className="ui-table">
-              <thead className="sr-only">
-                <tr>
-                  <th>Action</th>
-                  <th>Shortcut</th>
-                </tr>
-              </thead>
-              <tbody>
-                {SHORTCUTS.map((s) => (
-                  <tr key={s.key}>
-                    <td className="text-xs text-ink-soft py-2">{s.description}</td>
-                    <td className="text-right py-2 whitespace-nowrap">
-                      <kbd className="ui-code text-[11px]">{s.key}</kbd>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <div className="p-6 max-h-[60vh] overflow-y-auto space-y-5">
+          {SHORTCUT_GROUPS.map((group) => (
+            <div key={group.title} className="space-y-1.5">
+              <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted px-1">
+                {group.title}
+              </h3>
+              <div className="ui-table-wrap">
+                <table className="ui-table">
+                  <thead className="sr-only">
+                    <tr>
+                      <th>Action</th>
+                      <th>Shortcut</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.items.map((s) => (
+                      <tr key={s.key}>
+                        <td className="text-xs text-ink-soft py-1.5">{s.description}</td>
+                        <td className="text-right py-1.5 whitespace-nowrap">
+                          <kbd className="ui-code text-[11px]">{s.key}</kbd>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
 
           <div className="p-3.5 rounded-xl bg-surface border border-line flex items-start gap-2.5">
             <Smartphone className="w-4 h-4 text-ink shrink-0 mt-0.5" aria-hidden="true" />
