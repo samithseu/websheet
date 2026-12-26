@@ -121,6 +121,217 @@ dialog .overflow-y-auto {
   font-size: 13px !important;
 }
 
+.x-spreadsheet-editor .x-spreadsheet-editor-area.ws-editor--formula textarea {
+  position: relative;
+  z-index: 1;
+  white-space: pre-wrap !important;
+  word-wrap: break-word;
+  box-sizing: content-box;
+  padding: 0 3px;
+  line-height: 22px;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--ink) !important;
+  background: transparent !important;
+}
+
+.x-spreadsheet-editor .x-spreadsheet-editor-area.ws-editor--formula textarea::selection {
+  background-color: var(--accent-tint);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.ws-editor-syntax-mirror {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  box-sizing: content-box;
+  padding: 0 3px;
+  line-height: 22px;
+  font-family: var(--ui-font-mono);
+  font-size: 13px;
+  color: var(--ink);
+  background-color: var(--paper);
+}
+
+/* Formula Bar Syntax Highlight Mirror */
+.ws-formula-input-wrap {
+  position: relative;
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.ws-formula-mirror {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: pre;
+  display: flex;
+  align-items: center;
+  padding: 0 0.75rem;
+  font-family: var(--ui-font-mono);
+  font-size: 12px;
+  line-height: normal;
+  color: var(--ink);
+  z-index: 0;
+}
+
+.ws-formula-input--highlighted {
+  position: relative;
+  z-index: 1;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--ink) !important;
+  background-color: transparent !important;
+}
+
+.ws-formula-input--highlighted::selection {
+  background-color: var(--accent-tint);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Syntax Token Colors */
+.ws-syn-eq,
+.ws-syn-comma,
+.ws-syn-op {
+  color: var(--ws-syn-op);
+}
+.ws-syn-fn {
+  color: var(--ws-syn-fn);
+  font-weight: 500;
+}
+.ws-syn-str {
+  color: var(--ws-syn-str);
+}
+.ws-syn-num {
+  color: var(--ws-syn-num);
+}
+.ws-syn-bool {
+  color: var(--ws-syn-num);
+  font-weight: 600;
+}
+.ws-syn-err {
+  color: var(--ws-syn-err);
+  text-decoration: underline wavy var(--ws-syn-err);
+}
+.ws-syn-paren-matched {
+  background-color: var(--ws-syn-paren-match-bg);
+  border-radius: 2px;
+  font-weight: 600;
+}
+.ws-syn-paren-unmatched {
+  color: var(--ws-syn-err);
+  text-decoration: underline wavy var(--ws-syn-err);
+}
+.ws-ref-0 {
+  color: var(--ws-ref-0);
+  background-color: var(--ws-ref-bg-0);
+  border-radius: 2px;
+}
+.ws-ref-1 {
+  color: var(--ws-ref-1);
+  background-color: var(--ws-ref-bg-1);
+  border-radius: 2px;
+}
+.ws-ref-2 {
+  color: var(--ws-ref-2);
+  background-color: var(--ws-ref-bg-2);
+  border-radius: 2px;
+}
+.ws-ref-3 {
+  color: var(--ws-ref-3);
+  background-color: var(--ws-ref-bg-3);
+  border-radius: 2px;
+}
+.ws-ref-4 {
+  color: var(--ws-ref-4);
+  background-color: var(--ws-ref-bg-4);
+  border-radius: 2px;
+}
+.ws-ref-5 {
+  color: var(--ws-ref-5);
+  background-color: var(--ws-ref-bg-5);
+  border-radius: 2px;
+}
+
+/* Formula Assist Popover */
+.ws-formula-assist {
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  z-index: 1000;
+  max-width: min(440px, calc(100vw - 16px));
+  background-color: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.24);
+}
+
+.ws-arg-active {
+  font-weight: 600;
+  color: var(--accent-text);
+  background-color: var(--accent-tint);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+@media (forced-colors: active) {
+  .x-spreadsheet-editor .x-spreadsheet-editor-area.ws-editor--formula textarea,
+  .ws-formula-input--highlighted {
+    color: CanvasText !important;
+    -webkit-text-fill-color: CanvasText !important;
+  }
+  .ws-editor-syntax-mirror,
+  .ws-formula-mirror {
+    display: none;
+  }
+  .ws-formula-assist {
+    border: 2px solid CanvasText;
+  }
+  .ws-arg-active {
+    background-color: Highlight;
+    color: HighlightText;
+    outline: 1px solid HighlightText;
+  }
+}
+
+/* Color palette automatic reset button */
+.ws-palette-reset {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  background-color: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-palette-reset:hover {
+  background-color: var(--fill);
+}
+
+.ws-palette-reset:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
+}
+
 .x-spreadsheet-resizer.horizontal .x-spreadsheet-resizer-line {
   border-bottom-color: var(--ws-grid-accent) !important;
 }
@@ -217,6 +428,10 @@ dialog .overflow-y-auto {
 }
 
 .x-spreadsheet-item:hover {
+  background-color: var(--fill) !important;
+}
+
+.x-spreadsheet-item.active {
   background-color: var(--fill) !important;
 }
 
